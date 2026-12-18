@@ -17,6 +17,184 @@ Template for an entry:
 
 ---
 
+## 2026-12-18 — K1: a cluster, and one Pod (decision #115)
+
+**Worked on:** k3d v5.9.0 installed; [deploy/k8s/k3d.yaml](../deploy/k8s/k3d.yaml)
+creates a one-node k3s v1.37.3 cluster. `web` ran first by command, then
+from [deploy/k8s/base/](../deploy/k8s/base/). The storefront loads at
+http://localhost:8088 and its API calls fail with 502, as planned until K3.
+Deleting the cluster and rebuilding it from the files took 27 s; idle, it
+uses 690 MiB.
+
+**Learned:**
+- *Apply stores a wish; controllers grant it.* `kubectl events` shows the
+  chain in order: Deployment scaled a ReplicaSet 0 → 1, the ReplicaSet
+  created a Pod, the scheduler placed it, the kubelet started it. Nobody
+  called "start nginx".
+- *A Service holds a query, not a list.* Its selector is re-run as Pods come
+  and go, and the answer is kept in an EndpointSlice. `describe service`
+  shows both, which is how a selector typo is found: endpoints `<none>`.
+- *The node is a separate machine, with its own image store.* A Docker image
+  is invisible to the cluster until `k3d image import` copies it into the
+  node's containerd. A name with no registry means Docker Hub.
+- *Defaults worth overriding:* k3d publishes the Kubernetes API on every
+  network interface, and follows its own k3s version. Both are fixed in
+  the file, so they cannot drift.
+- *A mistake to remember:* `docker logout ghcr.io`, run to test anonymous
+  access, deletes a saved login. Testing access needs a separate Docker
+  config (`DOCKER_CONFIG`), never the real one.
+
+**Questions / to revisit:**
+- The Break-it questions in PLAN_KUBERNETES K1, answered before running
+  them.
+- nginx sees every visitor as `10.42.0.1` (NodePort source NAT): what
+  K10 must do so the login limiter still sees real addresses.
+
+---
+
+## 2026-12-18 — A stranger could spend the shop's mail (decision #114)
+
+**Worked on:** the backlog item found during K0. Resend sends 100 mails a
+day and then refuses everything, order confirmations included; the footer
+form mailed any address typed into it. Newsletter confirmations and
+password resets now get 20 each in any 24 hours, counted in a new
+`mail_sends` table; order mail is not counted and keeps the rest. The
+footer and the settings switch now say why a sign-up was refused, in the
+reader's language: before, the footer showed nothing at all for a 429.
+
+**Learned:**
+- *A limit on a shared resource needs a shared counter.* The quota belongs
+  to the Resend account, not to one process, so memory was the wrong home:
+  every deploy would forget it, and two replicas would each count to 100.
+- *Count-then-insert is a race even inside a transaction.* Under READ
+  COMMITTED, two transactions both read 19 and both insert. Measured: with
+  the lock removed, 10 of 10 concurrent sends got through a limit of 3.
+  `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE` is the mutex, and COMMIT
+  releases it, as a `std::lock_guard` does at the end of its scope.
+- *Where a check sits can leak more than what it says.* The newsletter
+  must ask before it looks at the address (otherwise only non-subscribers
+  get refused, and the refusal tells who is on the list). The reset must
+  ask after (otherwise invented addresses spend the real customers'
+  share), and must refuse with the usual 204. Two mutation tests pin each
+  placement.
+- *Windows quirk:* Vitest started from Git Bash sees `c:/…` with a
+  lower-case drive letter, loads itself twice and fails with "failed to
+  find the current suite". Run it from PowerShell, or any shell whose
+  working directory starts with `C:\`.
+
+**Questions / to revisit:**
+- Registration still has no limit (BACKLOG §5). Each fake account could
+  also place orders, which take stock, not only mail.
+
+---
+
+## 2026-12-17 — K0's code is done: budgets, probes, and the price of a clean stop (decisions #112, #113)
+
+**Worked on:** the last four items of PLAN_KUBERNETES K0. A second limiter
+budget per address; `/livez` and `/readyz`; `MB_DB_MAX_CONNS`;
+`load/deploy-gap.js`. The two probes were tried against a Postgres frozen
+with `docker pause`: liveness stayed 200, readiness said 503 after a second
+and recovered by itself, and the API was never restarted.
+
+**Corrected from the session below:** the SIGTERM fix was reported as pure
+gain. It has a cost that had not been measured. With a 5-second request in
+progress, a deploy now keeps everybody else out for 4.7 s (218 failed
+requests) instead of 0.5 s. The old number was low because the old code
+threw the slow request away. Kept on purpose, reasons in #113.
+
+**Learned:**
+- *Liveness and readiness differ in the reaction, not in the check.* One
+  failure means "kill it", the other "send nobody here for now". Ask of
+  every check: would killing the process repair this? For a database, no.
+- *A frozen dependency is worse than a dead one.* A dead server refuses at
+  once, a frozen one never answers, so every question to another machine
+  needs a deadline. `context.WithTimeout` carries it down to the socket;
+  in C++ it would be a `stop_token` passed through every call.
+- *To measure an outage, send at a constant rate.* Virtual users that wait
+  for their answer stop asking during the outage, so the worse it is, the
+  less of it they see. The name for this is coordinated omission.
+- *A default taken from the hardware is a hidden input.* Four connections
+  on one machine and twelve on another, from the same image.
+- *The order of two checks can be a security property.* Both orders answer
+  429. Only one of them stops the attacker from filling our memory.
+- *`testing/synctest` gives a test its own clock.* "Gives up after exactly
+  one second" is checked in no time at all; the limiter's hand-made `now`
+  field solves the same problem the older way.
+
+**Questions / to revisit:**
+- The deploy gap on the laptop: runbook, "Measure the deploy gap".
+- Two new backlog lines in §5: newsletter mail can use up the daily quota,
+  and registration has no limit.
+- nginx answers `/readyz` with 200 and the storefront page. Nothing uses it
+  from outside today; remember it on the day an uptime monitor is added.
+
+## 2026-12-17 — K0 begins: the two bugs (decision #111)
+
+**Worked on:** both bugs from the planning session below.
+(1) `shutdownSignals` now includes SIGTERM, and `serve` was split out of
+`run` so that a test can drive a shutdown without a database. Compose
+waits 15 s before killing, longer than the api's own 10 s.
+(2) `clientAddr` decides who the visitor is: `X-Real-IP`, but only from
+our own proxies. nginx learned to read `CF-Connecting-IP`, and the parked
+Caddyfile got the matching lines, because it sends `/api` past nginx.
+Proven three ways: tests, the same tests failing with each bug put back,
+and the real Compose file replaying the original scenario.
+
+**Learned:**
+- *An unregistered signal is not ignored, it is fatal.* The default action
+  of SIGTERM is to end the process. The regression test sends a real one
+  to its own process, so with the bug back the test does not "fail": the
+  test binary is killed.
+- *A header is a claim; a TCP peer is a fact.* The fact names the wrong
+  party (the proxy) and the claim can be a lie. Believing the claim only
+  from a peer we know combines them.
+- *There are two opposite bugs here, and one test each.* Trust nobody and
+  the owner is locked out; trust everybody and there is no limit. A test
+  suite with only the first would have accepted the second as the fix.
+- *"One address" is an IPv4 idea.* An IPv6 home gets a /64, 2^64
+  addresses, so the limiter counts networks there.
+- *Two timeouts that guard each other must differ.* Docker's default wait
+  equalled our own grace period, so the kill could have landed at the very
+  moment we were finishing. Same rule later for Kubernetes' 30 s.
+
+**Questions / to revisit:**
+- After the next `master` deploy, look at nginx's log on the laptop: the
+  first column should show visitors, not `172.…`. That deploy itself still
+  stops the OLD binary the old way; the one after it is the first clean
+  one.
+- Memory on the laptop: 13 GB available. K10 will not be decided by that.
+
+## 2026-12-17 — Planning Kubernetes, and two live bugs found on the way
+
+**Worked on:** [PLAN_KUBERNETES.md](PLAN_KUBERNETES.md), eleven phases
+from "fix the app first" to "does production move?". Planned from
+measurements rather than from the feature list: the API, nginx and
+Postgres ran in throwaway containers, and each suspected problem was
+reproduced before it earned a line. No application code changed.
+
+**Learned:**
+- *Graceful shutdown was written in Phase 1 for Ctrl+C, and has never run
+  in production.* Ctrl+C is SIGINT; Docker, systemd and Kubernetes send
+  SIGTERM. Same handler idea as C++'s `sigaction`, where you also have to
+  name each signal you want.
+- *Behind a proxy, the peer address is the proxy's.* The login limiter
+  keys on it, so all visitors share one "IP", and one stranger can use up
+  a customer's attempts. The unit test passes because it checks the
+  counting, not where the address comes from.
+- *`restart:` watches for exits, not for health.* A frozen API was marked
+  `unhealthy` and left alone. Detecting and reacting are two features,
+  and Compose has only the first.
+- *Measure the problem before buying the solution.* The gap during a
+  Compose deploy, the textbook reason for Kubernetes, turned out to be
+  0.1–0.4 s on the dev PC. Real, and much smaller than the two bugs that
+  Kubernetes would not have fixed.
+- *A proxy can hide a limit.* nginx collects a slow request body before
+  passing it on, so the API's 5 s `ReadTimeout` never fires. Without
+  nginx, an 8 s body gets a `400`.
+
+**Questions / to revisit:**
+- The measured gap is the dev PC's; K0 repeats it on the laptop.
+
 ## 2026-09-28 — The repository as a portfolio surface: README, About box, topics
 
 **Worked on:** the README still said Phase 9 was "waiting on hosting",

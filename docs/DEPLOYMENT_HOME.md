@@ -318,6 +318,18 @@ message, which is not what a password reset should look like. The api's
 one-method mailer stays exactly what dev exercises against Mailpit; only
 the address and the credentials change.
 
+**The daily 100 is guarded by the api** (decision #114). Newsletter
+confirmations and password resets, the two mails a stranger can trigger,
+may each use 20 in any 24 hours; order mail is not counted and keeps the
+rest. Past its 20 the footer form says "try again tomorrow", and a reset
+sends nothing, with `reset mail allowance used up` in the api log. Raise
+`MB_MAIL_DAILY_LIMIT` in `deploy/.env` together with the plan. To start
+the count over (after testing, say):
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c "TRUNCATE mail_sends"
+```
+
 💻 In the browser:
 
 1. resend.com → sign up → **Domains → Add domain** `mountainbreath.net`.
@@ -601,6 +613,29 @@ The dashboards and alert rules are provisioned from
 the compose file). Alerts reach the family's phone through the Telegram
 receiver of step 12; this UI is where one gets silenced during planned
 work.
+
+## Measure the deploy gap
+
+How many requests does one deploy lose? Compose stops the old API before it
+starts the new one, so the answer is never zero, and PLAN_KUBERNETES K4 needs
+this machine's number to compare with. The script asks nginx for the category
+list 50 times a second while you replace the API.
+
+💻 `scp load/deploy-gap.js capybara@homeserver:/tmp/`, then 🖥️:
+
+```bash
+cd /opt/mountain-breath
+docker run --rm --network host -v /tmp/deploy-gap.js:/deploy-gap.js:ro \
+  -e BASE_URL=http://localhost:8081 grafana/k6:2.1.0 run --quiet /deploy-gap.js &
+sleep 20
+docker compose -f deploy/docker-compose.prod.yml up -d --force-recreate --no-deps api
+wait     # the summary prints when the 60 seconds are over
+```
+
+**This replaces the live API**, exactly as every deploy does: visitors see the
+same short gap. Pick a quiet moment, run it three times, and write the
+numbers in the Learning Log. `could not be sent` must be 0, or the machine was
+too busy for the numbers to mean anything. On the dev PC: 5 failed, 0.4 s.
 
 ## Limits to know about
 

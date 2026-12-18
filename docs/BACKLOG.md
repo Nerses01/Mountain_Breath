@@ -218,6 +218,27 @@ reason wrong before it gets built.
 
 ## 5. Engineering debts & evolution (was F6, updated)
 
+- [x] **BUG: graceful shutdown never ran in production** — found and
+      fixed 2026-12-17 (PLAN_KUBERNETES K0), live with the next `master`
+      deploy. Docker stops the api with SIGTERM and `main.go` listened
+      only for `os.Interrupt`, so every deploy cut the requests in
+      progress. Pinned by a test that sends itself a real SIGTERM.
+- [x] **BUG: anyone could lock a customer out of sign-in** — found and
+      fixed 2026-12-17 (decision #111), live with the next `master`
+      deploy. The limiter's key is IP + email, but the api saw nginx's
+      address for every visitor, so a stranger's wrong guesses blocked
+      the owner's correct password. Forgot-password and the newsletter
+      form shared the key, and the fix.
+- [x] **A stranger could spend the day's mail** — fixed 2026-12-18
+      (decision #114), live with the next `master` deploy. The footer's
+      newsletter form mailed any address it was given, Resend's free plan
+      sends 100 a day, and about 100 invented addresses would have
+      silenced order confirmations until the next day; a password reset
+      was the same door for anyone knowing one customer's address. Each
+      now gets 20 in any 24 hours, counted in Postgres; order mail keeps
+      the rest.
+- [ ] **Registration has no limit at all**: each call costs the shop a
+      bcrypt hash and a user row. `allowAttempt` (#112) fits as it is.
 - [ ] **Auth hardening batch**: security headers — decide the home now
       that the edge is Cloudflare (edge rules vs nginx) — plus cleanup
       jobs for expired `sessions` rows (verified to accumulate) and
@@ -252,8 +273,8 @@ reason wrong before it gets built.
       pages per Lighthouse; `import()` so shoppers never download it)
       (session 09-02).
 - [ ] **Only-if-measured shelf**, unchanged: Redis, CDN, catalog cache
-      headers ("an invalidation bug on layaway"), Terraform/Ansible,
-      Kubernetes ("only after Compose feels limiting").
+      headers ("an invalidation bug on layaway"), Terraform/Ansible.
+      (Kubernetes left this shelf 2026-12-17 as a learning track → §7.)
 - [ ] Watch the unasserted `agentic-browsing` Lighthouse category (E10).
 - [ ] **Product editorial fields** (E3): explicit columns/child tables
       vs one JSONB `content` column — the one PLAN_ERA_2 decision still
@@ -281,6 +302,16 @@ happens, the question gets a session:
 
 ## 7. Learning shelf
 
+- [ ] **Kubernetes → [PLAN_KUBERNETES.md](PLAN_KUBERNETES.md)** — scoped
+      2026-12-17, phases K0–K10, on a local k3d cluster; whether
+      production moves is K10's decision, not an assumption. On the way
+      it closes §5's shared rate limiter (K5) and the expired-session
+      cleanup (K6). **K0's code is done** (2026-12-17, decisions
+      #111–#113); left: merge it, then measure the deploy gap on the
+      laptop (DEPLOYMENT_HOME, "Measure the deploy gap"). **K1 started**
+      2026-12-18 (decision #115): the cluster file and the `web` Pod are
+      done and the storefront loads at :8088; left: the Break-it answers
+      and telling the story without notes.
 - [ ] TypeScript fundamentals (official handbook) + React quick start —
       Phase 3's line, long since absorbed in practice; kept as a
       deliberate study pass through the handbook (P3).
