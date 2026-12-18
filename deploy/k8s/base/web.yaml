@@ -1,0 +1,70 @@
+# The storefront: nginx serving the built React app and proxying /api
+# (frontend/Dockerfile, frontend/nginx.conf). PLAN_KUBERNETES K1.
+#
+# The first workload because it starts without the API: nginx.conf resolves
+# the API's name per request, not at startup. In this cluster every API call
+# still fails (502), because nginx.conf names Docker's DNS server, which a
+# Pod does not have. Expected until K3.
+#
+# Not here yet, on purpose: probes, and resource requests and limits (both
+# K4), running as a non-root user (K8).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  replicas: 1
+  # Which Pods this Deployment owns: a label QUERY, not a list. It must match
+  # the template's labels below, and it cannot be changed after creation
+  # (delete and re-create instead), so it names only what never changes.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  # The Pod to make, as many times as replicas says. Changing anything in
+  # here (the image, a label) creates a new ReplicaSet: K4's rollout.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: web
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      containers:
+        - name: web
+          # Built on this machine and copied into the node with
+          # `k3d image import`; no registry has it. A tag other than
+          # :latest makes the default pull policy IfNotPresent, written out
+          # here because with :latest it would be Always, and the node
+          # would ask Docker Hub for an image that is not there.
+          image: mountain-breath-web:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+---
+# A stable name and address in front of whichever web Pods exist right now.
+# Pods come and go with new IPs; the Service's selector is re-evaluated as
+# they do, and the result is kept in an EndpointSlice.
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  # NodePort: open the same port on every node, here one. k3d.yaml maps this
+  # PC's 127.0.0.1:8088 to it. A local-cluster detail: when K3 splits base
+  # and overlays, this moves to the local overlay.
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: web
+  ports:
+    - name: http
+      port: 80           # the Service's own port, on its cluster IP
+      targetPort: http   # the container port, by name: survives a renumbering
+      nodePort: 30080    # 30000–32767 is the NodePort range

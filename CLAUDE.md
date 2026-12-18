@@ -65,6 +65,13 @@ cd frontend; npm run dev                                # Vite :5173, proxies /a
 
 # Full containerized stack (nginx on :80, + Prometheus :9090, Grafana :3000)
 docker compose -f deploy/docker-compose.yml up --build
+
+# Kubernetes learning track (docs/PLAN_KUBERNETES.md): local k3d cluster,
+# storefront at http://localhost:8088. Always pass the context explicitly.
+k3d cluster create --config deploy/k8s/k3d.yaml
+k3d image import mountain-breath-web:local --cluster mountain-breath   # the node can't see Docker's images
+kubectl --context k3d-mountain-breath apply -f deploy/k8s/base/
+k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```
 
 Both stacks read `deploy/.env` (copy from `deploy/.env.example`); the host-run

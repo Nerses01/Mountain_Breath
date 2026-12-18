@@ -1,0 +1,553 @@
+# Mountain Breath — Plan: Kubernetes (BACKLOG §7)
+
+> **Written 2026-12-17.** The goal is to *learn Kubernetes on a real
+> application*, and to let it solve the problems it is actually good at.
+> Every "today" claim below was checked against the code that day, and the
+> ones marked *measured* were reproduced in throwaway containers on the dev
+> PC.
+>
+> **Nothing here touches the live shop until K10**, with one deliberate
+> exception: K0 fixes two bugs that are live now and need no Kubernetes.
+>
+> **Done when:** the whole shop runs in a cluster from one command, a
+> release loses zero requests, and the K10 question (does production move?)
+> has a written answer. "No" is a valid answer.
+
+---
+
+## 1. Why, honestly
+
+The backlog's line was *"Kubernetes: only after Compose feels limiting"*.
+Compose is not limiting this shop much. The reason to do this is rule #1,
+learning, and that is enough. But a learning project teaches best when it
+fixes something real, so here is what is wrong today and who fixes it.
+
+### 1.1 Problems found, and what fixes each
+
+| # | Problem today | Evidence | Fixed by | Phase |
+|---|---|---|---|---|
+| P1 | **Every deploy kills the requests in progress.** Docker stops a container with SIGTERM; [main.go](../backend/cmd/api/main.go) listens only for `os.Interrupt` (Ctrl+C), so the 10-second graceful shutdown never runs in production | *Measured:* `docker stop` → exit code 2, no "shutting down" line. With SIGINT → exit 0, "server stopped cleanly" | **The app**, one line | K0 |
+| P2 | **Anyone can lock a customer out of their account.** The login limiter counts by IP + email, but behind nginx every visitor has nginx's IP | *Measured:* wrong guesses from one address, then the owner's *correct* password from another address → `429` | **The app** and nginx | K0 |
+| P3 | Each API deploy has a short gap that shows customers `502` | *Measured, 3 deploys at 50 requests/s:* 12, 4 and 18 failed requests over 0.1–0.4 s | Rolling update | K4 |
+| P4 | A hung API stays hung. Docker marks it `unhealthy` and does nothing: `restart:` reacts to a process that *exits*, not one that freezes | *Measured:* process frozen for 40 s → `unhealthy`, 0 restarts | Liveness probe | K4 |
+| P5 | Rollback means editing image tags by hand ([DEPLOYMENT.md](DEPLOYMENT.md) step 9) | The runbook | `kubectl rollout undo` | K4 |
+| P6 | The image and its migrations travel separately: the image from GHCR as `:latest`, the SQL files by `scp` | [ci.yml](../.github/workflows/ci.yml) deploy job | Migrations inside the image | K2 |
+| P7 | A changed config may not reach the container: the Alertmanager config needs a manual `--force-recreate` | [DEPLOYMENT_HOME.md](DEPLOYMENT_HOME.md) step 12 | Config names that contain a hash | K7 |
+| P8 | A missing secret file is mounted as an *empty directory*, so we wrote guards by hand in two places | `docker-compose.prod.yml`, `ci.yml` | A Pod refuses to start without its Secret, and only that Pod | K7 |
+| P9 | No service has a memory limit, so one leak can take down Postgres | No limit in any compose file | Requests and limits | K4 |
+| P10 | Expired sessions are never deleted | BACKLOG §5 | CronJob | K6 |
+| P11 | GitHub holds seven secrets that exist only so CI can log in to the laptop | `ci.yml`: SSH key, host, user, Tailscale pair, database password, registry token | The laptop pulls instead | K9 |
+
+P3 is small, and that is worth knowing *before* building something to fix
+it. P1 and P2 are the serious ones, and Kubernetes fixes neither: it would
+send the same SIGTERM and hide clients behind the same kind of proxy.
+
+### 1.2 What Kubernetes will not fix
+
+- **One laptop is still one laptop.** A power cut, a dead disk or an ISP
+  outage takes the shop down exactly as before. Surviving a machine needs a
+  second machine.
+- **Postgres is still a single instance.** Running it in a cluster does not
+  replicate it, and the backups stay as necessary as they are now.
+- **It has a price**: memory on the laptop and one more system that can
+  break. For a one-machine shop, Compose is a reasonable final answer. That
+  is why production is a decision at the end (K10), not an assumption.
+
+## 2. The vocabulary, from what you already know
+
+| Kubernetes | In our Compose stack | How to think of it in C++ |
+|---|---|---|
+| **Pod** | one running container | A process: disposable, with a new identity every time it starts |
+| **Deployment** | the `api:` service + `restart:` | A container of *N* interchangeable value objects. You set the size, it constructs and destroys |
+| **Service** | the DNS name `api` | A stable reference to a changing set of objects. Callers hold the name, never a Pod |
+| **StatefulSet** | the `postgres:` service | Like a Deployment, but the objects have identity: `postgres-0` is always `postgres-0` |
+| **PersistentVolumeClaim** | a named volume | A resource that deliberately *outlives* its owner — the opposite of RAII |
+| **ConfigMap / Secret** | `environment:`, `.env`, the token file | Constructor arguments, kept outside the class |
+| **Job / CronJob** | `migrate:` / the systemd timer | A function that runs once / on a schedule |
+| **Probe** | `healthcheck:` | A watchdog timer — unlike Compose, somebody acts when it fires |
+| **Namespace** | the compose project name | A namespace |
+
+**The one idea everything rests on is the control loop.** `docker compose
+up` is a function call: it compares, acts, returns. Kubernetes is the same
+comparison in an endless loop: *desired state* (your YAML) against *actual
+state* (what runs), correcting the difference forever. Think of CMake: you
+describe targets, not steps, and the tool works out what must change. Now
+imagine `cmake --build` running continuously and repairing a deleted
+object file by itself. Deleting a Pod and watching it return is that loop.
+
+## 3. Decisions proposed
+
+Recommendations until K1 started; adopted on 2026-12-18 as decision #115 in
+the Decisions Log.
+
+| Choice | Recommendation | Why, and what was not chosen |
+|---|---|---|
+| Where to learn | **k3d on the Windows PC** (k3s running inside Docker) | Created and thrown away in one command. k3s is also what the laptop would run, so nothing is relearned at K10. *Not kind or Docker Desktop's built-in cluster:* both fine, but a different distribution from the target |
+| Writing manifests | **Kustomize**, built into `kubectl` | Plain YAML plus structured patches: a base class and overriding fields. *Not Helm for our own code:* it is text templating, closer to the preprocessor. Helm gets used once, to install somebody else's software |
+| Postgres | **A hand-written StatefulSet** | The learning is in the volume and the identity. *An operator* (CloudNativePG) hides exactly that; it is on the shelf (§6) |
+| Front door | **Keep our nginx**; add Gateway API in K8 | nginx already owns the body cap, caching and SPA fallback. *Not ingress-nginx*, which most tutorials still use: it was retired and its repository archived in March 2026 |
+| Shared rate limiter | **A Postgres table** | One more table, not one more server. Redis stays on the only-if-measured shelf |
+| Monitoring | **Port our own Prometheus trio by hand** | Teaches discovery and permissions. *Not kube-prometheus-stack:* dozens of objects nobody here wrote, which is rule #2's "magic" |
+| Delivery | **Flux** | Small, and reads the Kustomize files we already have. *Argo CD* has a better UI and more job adverts; same idea, heavier |
+
+**Layout:**
+
+```
+deploy/k8s/
+├── k3d.yaml               # the local cluster, as a file
+├── base/                  # what is true everywhere: api, web, postgres…
+└── overlays/
+    ├── local/             # dev secrets, Mailpit, seed data, small limits
+    └── prod/              # written in K10, if the answer is "go"
+```
+
+Secret values live in git-ignored `.env.secret` files. The name matters:
+`.gitignore` already covers `.env.*`, but **not** `secret.env` (checked).
+
+## 4. The phases
+
+One at a time (rule #5). **Size** is how much there is to study, not how
+much there is to type. Every phase has a *Break it* step, because
+Kubernetes is learned from its failures: predict what will happen, then
+look.
+
+| Phase | Result | Size |
+|---|---|---|
+| **K0** | Two live bugs fixed, app ready for any orchestrator | M |
+| **K1** | A cluster, and one Pod you can explain | M |
+| **K2** | Postgres, migrations and secrets in the cluster | L |
+| **K3** | The whole shop from one command | M |
+| **K4** | Releases with no lost requests — *first good place to stop* | L |
+| **K5** | Two API replicas that behave as one | M |
+| **K6** | Scheduled cleanup and backups | M |
+| **K7** | Monitoring that understands Pods — *second good place to stop* | L |
+| **K8** | Network rules, no root, a modern front door | L |
+| **K9** | The cluster deploys itself from Git | M |
+| **K10** | Does production move? A written answer | M |
+
+---
+
+### K0 — Fix the app first (no Kubernetes, ships to the live shop)
+
+**Concepts.** *Signals:* SIGINT is Ctrl+C, SIGTERM is "please exit" from
+Docker, systemd and Kubernetes; C++ meets the same pair in `sigaction`.
+*Trust boundaries:* a header like `X-Forwarded-For` is a claim by the
+sender, believable only when the sender is our own proxy. *Liveness vs
+readiness:* "is the process stuck?" and "can it serve right now?" are two
+questions with two different reactions.
+
+**Build**
+- [x] *(2026-12-17)* Listen for `syscall.SIGTERM` as well as
+      `os.Interrupt`. Set `stop_grace_period: 15s` in Compose: Docker's
+      default wait is 10 s, the same as our own grace period, so they would
+      race.
+- [x] *(2026-12-17, decision #111)* Real client address, in two hops. nginx
+      takes it from Cloudflare's `CF-Connecting-IP` (even nginx saw only
+      `cloudflared`); the API accepts `X-Real-IP` **only** from a trusted
+      proxy range, `MB_TRUSTED_PROXIES`. IPv6 visitors count per /64.
+- [x] *(2026-12-17, decision #112)* A second limiter budget, per address
+      alone: 100 attempts per 10 minutes. The pair address + email never
+      notices one address trying one password on many accounts.
+- [x] *(2026-12-17)* `/livez` (process only) and `/readyz` (pings
+      Postgres, 1 s limit). `/health` stays: Docker, CI and Playwright use
+      it.
+- [x] *(2026-12-17)* An explicit pool size, `MB_DB_MAX_CONNS`, default 10.
+      pgx would take the larger of 4 and the machine's CPU count. Measured
+      with `load/catalog-test.js`: p95 of 13.2 ms with 4 connections,
+      12.0 ms with 10, 12.4 ms with 12, and never more than 8 in use.
+- [x] *(2026-12-17)* [load/deploy-gap.js](../load/deploy-gap.js): 50
+      requests/s at a constant rate, reporting every failure, so K4 has a
+      "before" to beat.
+
+**The "before"** (dev PC, real Compose file):
+
+| One API deploy | Failed | Gap |
+|---|---|---|
+| Nothing slow in progress (3 runs) | 5 | 0.38 s |
+| A 5-second request in progress | 218 | 4.68 s |
+| The same, before the SIGTERM fix | 6, and the slow request was cut | 0.46 s |
+
+The second row is the price of finishing requests properly while Compose can
+run only one API at a time (decision #113). It is the best argument for K4 we
+have: starting the new process *before* stopping the old one removes the gap
+and keeps the slow request.
+
+**Done when**
+- ✅ `docker stop` on the API logs "server stopped cleanly" and exits 0, and
+  a request in progress at that moment gets its answer.
+- ✅ A handler test proves both halves of P2: ten wrong guesses from address A
+  do not block address B, and a forged `X-Real-IP` from an untrusted sender
+  is ignored.
+- ⏳ *Yours:* it is live, and the deploy gap **on the laptop** is written in
+  the log ([DEPLOYMENT_HOME.md](DEPLOYMENT_HOME.md), "Measure the deploy
+  gap").
+
+### K1 — A cluster, and one Pod you can explain
+
+**Concepts.** The control loop; Pod → ReplicaSet → Deployment; labels and
+selectors (a Service finds Pods by *query*, not by a list); namespaces;
+the kubectl *context*, which decides which cluster you are talking to.
+
+**Build**
+- [x] *(2026-12-18)* Install `k3d` v5.9.0 (`winget install k3d.k3d
+      --version 5.9.0 --scope user`). `kubectl` is Docker Desktop's v1.36.1.
+- [x] *(2026-12-18)* [deploy/k8s/k3d.yaml](../deploy/k8s/k3d.yaml): one
+      node, k3s v1.37.3 pinned, host port 8088. Both ports listen on
+      127.0.0.1 only, there is no k3d load balancer, and Traefik is off
+      until K8. Its header lists the four commands from nothing to the shop.
+- [x] *(2026-12-18)* Ran `web` first by command (`create deployment`,
+      `create service nodeport`), deleted it, then wrote the same thing as
+      YAML: [namespace.yaml](../deploy/k8s/base/namespace.yaml) and
+      [web.yaml](../deploy/k8s/base/web.yaml) (Deployment and Service).
+      Applied with plain `kubectl apply -f`; Kustomize arrives with K3's
+      overlays. `web` is the ideal first Pod because nginx starts without
+      the API on purpose.
+- [ ] ⏳ *Yours:* learn the five commands that answer most questions:
+      `get`, `describe`, `logs`, `events`, `explain`.
+
+**Seen on the way** (2026-12-18)
+- The image has to be copied in with `k3d image import`: the node runs its
+  own containerd and cannot see Docker's images. Inside, a name with no
+  registry becomes `docker.io/library/mountain-breath-web:local`.
+- The GHCR images are private, so the cluster runs the image built here.
+  Pulling from GHCR needs a pull secret, which belongs to K2.
+- k3d refuses a port mapped to a node while its load balancer is off,
+  unless the node filter says `:direct`.
+- From an empty machine to the storefront in **27 s** (delete, create,
+  import, apply). Idle, the cluster takes **690 MiB** and under a tenth of
+  one core.
+- nginx logs every visitor as `10.42.0.1`: NodePort traffic gets a new
+  source address on its way in. Decision #111's problem in a new place;
+  it matters again at K10.
+- k3s 1.37 installs the Gateway API's definitions (v1.7.0, standard
+  channel) by itself, Traefik or not. See K8.
+
+**Break it**
+- Delete the Pod. What comes back, and what changed about it?
+- Deploy an image tag that does not exist. Is the old Pod still serving?
+- Misspell the Service's selector. Nothing errors. How do you find out?
+
+**Done when** the storefront shell loads at `http://localhost:8088` (its API
+calls fail, as expected) and you can tell the story from `kubectl apply` to a
+listening port without notes.
+- ✅ *(2026-12-18)* `/` and `/shop` answer 200; `/api/v1/categories`
+  answers 502, as expected.
+- ⏳ *Yours:* the Break-it answers, and the story without notes.
+
+### K2 — State: Postgres, migrations, secrets
+
+**Concepts.** StatefulSet and headless Service; claim → volume → storage
+class; Secrets (base64 is *encoding*, not encryption); init containers; and
+**there is no `depends_on`**. Kubernetes starts everything at once and
+expects each part to retry until its dependency appears.
+
+**Build**
+- [ ] `api migrate`: a subcommand with the SQL files embedded in the binary
+      (`//go:embed`), like the existing `api healthcheck`. One image then
+      carries the code *and* the schema it needs, which fixes P6 in Compose
+      too.
+- [ ] Postgres StatefulSet with its volume, ConfigMap, and a Secret
+      generated from `.env.secret`.
+- [ ] API Deployment running `api migrate` as an **init container**: the API
+      cannot start before its schema is ready, and a failed migration leaves
+      the old version serving. Several Pods may run it at once, because
+      golang-migrate takes a Postgres lock.
+- [ ] Seed data as a Job, in the local overlay only. The file is mounted,
+      never piped, so the Armenian and Russian text survives.
+
+**Trap, tested:** rolling back to a release that is older than the database
+schema makes the stock `migrate` tool fail (`no migration found for version
+27`), and an init container that fails blocks the rollback. So `api migrate`
+must treat "the database is newer than I am" as success. It gets a test.
+
+**Break it**
+- Delete `postgres-0`. Then delete the *volume claim*. Only one of these is
+  a disaster. k3s's default storage class deletes the data with the claim.
+- Change the password in the Secret. Why does nothing happen, twice? (Pods
+  read it only at start; Postgres applies it only to an empty volume.)
+
+**Done when** the catalogue answers through `kubectl port-forward` with
+Armenian names intact, and still does after `postgres-0` is deleted.
+
+### K3 — The whole shop from one command
+
+**Concepts.** Base and overlay; generated ConfigMaps whose *name contains a
+hash of the content*, so a changed config forces new Pods; cluster DNS; file
+ownership on volumes (`fsGroup`).
+
+**Build**
+- [ ] Turn `nginx.conf` into a template with two variables: the DNS server
+      and the API's host name. One file then serves Compose and Kubernetes.
+- [ ] Volume for `/uploads`, writable by the API's user (uid 65532).
+- [ ] Mailpit in the local overlay, so mail can be seen.
+- [ ] Let Playwright target a running site: `E2E_BASE_URL` set → do not
+      start the dev servers.
+
+**Trap, tested:** the shipped config names Docker's own DNS server
+(`resolver 127.0.0.11`). Without Docker's DNS, pages load but every API call
+is a `502`. The official nginx image can fill in the right address at start;
+tested with our config, it works. nginx also ignores DNS search suffixes, so
+the API needs its full name: `api.mountain-breath.svc.cluster.local`.
+
+**Done when**, starting from an empty cluster, `kubectl apply -k
+deploy/k8s/overlays/local` gives a working shop, the Playwright purchase
+journey passes against it, and an uploaded photo survives deleting the API
+Pod.
+
+### K4 — Releases with no lost requests ⭐
+
+The phase where Kubernetes starts paying: P3, P4, P5 and P9.
+
+**Concepts.** Rolling updates; the three probes; how a Pod stops; requests
+(what the scheduler reserves) vs limits (what the kernel enforces);
+migrations that old *and* new code can live with.
+
+The stopping sequence deserves a picture, because it is where requests get
+lost:
+
+```
+Pod marked for deletion ─┬─► removed from the Service … takes a moment to spread
+                         └─► SIGTERM to the process … immediate
+```
+
+The two arrows race. If the process closes first, traffic still arrives at a
+closed door. The fix is a short `preStop` sleep: keep serving until the news
+has spread, *then* receive SIGTERM and finish (K0's fix).
+
+**Build**
+- [ ] `maxUnavailable: 0`, `maxSurge: 1`: start the new Pod, wait until it
+      is ready, then stop the old one. This closes the gap even with one
+      replica.
+- [ ] Readiness on `/readyz`, liveness on `/livez`. **Never** check the
+      database in liveness: a one-minute Postgres restart would restart
+      every healthy API too.
+- [ ] Requests and limits from measurement. Idle today: API 4 MB, nginx
+      13 MB, Postgres 67 MB; measure again under k6 before choosing.
+- [ ] Images tagged by commit SHA, never `:latest`.
+- [ ] A new rule for migrations: **expand, then contract.** For a few
+      seconds two versions share one schema, so a column is dropped one
+      release *after* the code stops reading it.
+
+**Break it**
+- Release a version whose `/readyz` always fails. Who notices? Then
+  `kubectl rollout undo`.
+- Freeze the API process, as in P4. Time how long until it is replaced.
+- Set the memory limit far too low and find the word `OOMKilled`.
+
+**Done when** `load/deploy-gap.js` reports **0 failed requests** in three
+releases in a row, one of them with a 5-second request in progress; a frozen API is replaced without help, and a bad release
+never reaches a customer.
+
+### K5 — Two replicas that behave as one
+
+**Concepts.** Stateless vs shared state; autoscaling (HPA); draining a
+node; disruption budgets; why a volume belongs to one node.
+
+**Where does the API keep state?** Checked:
+
+| State | Where | Safe with two replicas? |
+|---|---|---|
+| Sessions, carts, orders | Postgres | Yes |
+| Overselling protection | Postgres row locks | Yes: they never cared which process asked |
+| Google sign-in state | The visitor's cookie | Yes |
+| **Rate limiter** | A `map` in memory | **No**: the limit multiplies by the replica count. BACKLOG §5's tripwire fires here |
+| **Uploaded photos** | A disk | Only while both Pods are on one machine |
+
+The limiter's `std::mutex`-style lock protects threads in one process. Two
+replicas are two processes, so the lock has to move to something both can
+see.
+
+**Build**
+- [ ] Limiter in Postgres: one `INSERT … ON CONFLICT DO UPDATE …
+      RETURNING`, which makes "add one and tell me the total" atomic. This
+      ships to the live shop as well.
+- [ ] Two replicas, a disruption budget, an HPA from 2 to 4.
+- [ ] The connection sum, written down: replicas × pool size must stay below
+      Postgres's 100.
+- [ ] A second k3d node, to watch scheduling happen.
+
+**Break it**
+- Delete one API Pod in the middle of a k6 run.
+- Drain the node that holds the uploads. Why will the API not move? That is
+  the argument for S3-style storage (BACKLOG §2). We note it and do not
+  build it here, because the laptop is one node.
+
+**Done when** ten wrong guesses spread over two Pods block the eleventh,
+`load/catalog-test.js` stays within its limits while a Pod dies, and the HPA
+goes up *and* comes back down.
+
+### K6 — Scheduled work and backups
+
+**Concepts.** Job and CronJob; overlap policy; idempotence: a scheduled job
+will one day run twice, and that must be harmless.
+
+**Build**
+- [ ] `api cleanup`: deletes expired sessions and spent reset tokens (P10).
+      A CronJob runs it here; in Compose production, a systemd timer does.
+- [ ] Note in [PLAN_PAYMENTS.md](PLAN_PAYMENTS.md): its planned in-process
+      ticker would run once *per replica*. Expiring abandoned payments
+      should become another `api` subcommand on this same mechanism.
+- [ ] Backup CronJob: `pg_dump` plus the uploads. Today's `backup.sh` relies
+      on `docker compose exec`, so the idea carries over and the script does
+      not.
+- [ ] The restore drill, inside the cluster, into a scratch database.
+
+**Break it**
+- Make the backup fail. Does anything tell you? (Not until K7.)
+- Let one run last longer than the schedule's interval.
+
+**Done when** an expired session disappears on schedule, and a dump made by
+the CronJob passes the restore drill with matching row counts.
+
+### K7 — Monitoring that understands Pods
+
+**Concepts.** Finding targets instead of listing them; permissions (RBAC),
+because Prometheus must *ask* the cluster which Pods exist; the difference
+between "a target is down" and "there is no target".
+
+**Build**
+- [ ] Prometheus with Pod discovery and the smallest set of permissions that
+      works; Alertmanager and Grafana from the files we already have.
+- [ ] kube-state-metrics, installed with Helm: the one time we use it, and a
+      source for "Pod restarted" and "Job failed" alerts. The second replaces
+      `backup.sh` paging for itself.
+- [ ] Telegram token as a Secret, config with a hashed name (P7, P8).
+- [ ] Dashboard panels that sum across Pods.
+
+**Break it**
+- Scale the API to zero. **`APIDown` stays silent.** The rule is `up == 0`,
+  but a Pod that no longer exists has no `up` at all. The rule needs
+  `absent()`. A green dashboard over a missing service is the lesson of this
+  phase.
+
+**Done when** all the existing alerts plus `PodRestarting` and
+`BackupFailed` have each been triggered on purpose and seen in Alertmanager,
+and a config change reaches its Pod with no manual step.
+
+### K8 — Lock it down, and a modern front door
+
+**Concepts.** Network policies (by default every Pod can reach every Pod,
+just as every container can today); Pod Security Standards; Gateway API, the
+successor to Ingress: one object for the door, separate objects for the
+routes.
+
+**Build**
+- [ ] Deny all traffic, then allow only the real arrows: web → api, api →
+      postgres, prometheus → api, and outbound mail and Google for the API.
+- [ ] Enforce the `restricted` standard on the namespace. Our nginx runs as
+      root on port 80 and will be refused, so it moves to an unprivileged
+      port.
+- [ ] Gateway and HTTPRoute through the Traefik that ships with k3s. Turn
+      it back on in `k3d.yaml` first (K1 switched it off). Its Gateway API
+      definitions are already in the cluster, because k3s 1.37 installs
+      v1.7.0 itself: do not install them a second time, or two owners will
+      fight over them.
+- [ ] Security headers in one place (BACKLOG §5).
+
+**Break it**
+- Start a stray Pod and try to reach Postgres.
+- Route `/api` straight to the API, skipping nginx, and upload a video over
+  a slow connection. **Tested without a cluster:** a body that takes 8 s to
+  arrive gets `400` after 5 s directly (the server's `ReadTimeout`), but
+  succeeds through nginx, which collects the body first. nginx has been
+  hiding that limit. Do not remove it casually.
+
+**Done when** the stray Pod cannot reach the database, none of our workloads
+needs an exemption from `restricted`, and the shop is served through the
+Gateway.
+
+### K9 — The cluster deploys itself
+
+**Concepts.** Push vs pull. Today CI *reaches into* the laptop, which needs
+a VPN, an SSH key and long timeouts. With GitOps an agent inside the cluster
+*pulls* what it should be. It is the same inversion as the Cloudflare tunnel
+(decision #100), applied to deploys. *Drift:* manual changes are undone, the
+control loop applied to the whole system.
+
+**Build**
+- [ ] CI validates every manifest (`kustomize build` into `kubeconform`).
+- [ ] CI starts a k3d cluster on pull requests and runs the purchase journey
+      in it.
+- [ ] CI publishes the manifests to GHCR as an artifact tagged with the
+      commit SHA, beside the images. No robot commits to the repository.
+- [ ] Flux in the local cluster follows that artifact.
+- [ ] Secrets encrypted in Git with SOPS, decrypted only inside the cluster.
+
+**Break it**
+- `kubectl edit` something by hand and wait.
+- Push a broken manifest. What keeps running?
+
+**Done when** a merge reaches the cluster with nobody connecting to it, and
+a rollback is one step you have rehearsed.
+
+### K10 — Does production move? A decision
+
+**Go only if every line is true:**
+
+- [ ] The laptop has room: at least 2 CPU cores and 2 GB of memory **free
+      while the current stack runs**, k3s's documented minimum before any
+      workload. *Both yes, with a wide margin: 13 GB of memory available
+      of 14 (`free -h`, 2026-12-17) and 12 cores (`nproc`, 2026-12-18). The
+      learning cluster idles at 690 MiB (K1). To recheck once the shop's
+      own load is measured on it (K4).*
+- [ ] K4's zero-loss result, K6's restore drill and K7's alerts all hold.
+- [ ] After pulling the power, the cluster comes back by itself.
+- [ ] **You can repair it.** Claude breaks the cluster in five ways without
+      saying how; you find each one with `kubectl`.
+
+**If no-go**, nothing is wasted. K0, `api migrate`, the shared limiter and
+`api cleanup` are already improving the live Compose shop, and the cluster
+stays as a lab and a CI check. Write the decision row and close the plan.
+
+**If go**, the cut-over in outline (K10 writes the real runbook):
+
+1. Install k3s *beside* Compose. The ports do not collide: Compose uses only
+   loopback ports there. Open the firewall for the cluster's internal
+   ranges, and the k3s API to the tailnet only.
+2. Use a storage class that **keeps** data when a claim is deleted.
+3. Rehearse on a second hostname with its own tunnel, behind a Cloudflare
+   login, so search engines never see a duplicate shop (decision #106).
+4. Cut over: stop the old API → final backup → restore into the cluster →
+   compare row counts → stop the old `cloudflared` → start the new one.
+   **Never run both with the same token:** Cloudflare would split visitors
+   between two databases.
+5. Until the first new order arrives, going back is one step. After it, going
+   back means restoring the cluster's data into Compose. Know which side of
+   that line you are on.
+6. After a quiet week, delete the SSH deploy job and its seven secrets
+   (P11).
+
+## 5. How we work through it
+
+- **Each phase:** explain the concepts → write the manifests → apply →
+  break it → you explain it back → log entry. Claude writes, you study
+  (rule #3), and the *Break it* questions are yours to answer first.
+- **Daily coding does not change.** `air`, Vite and the dev Compose file stay
+  the fast loop. The cluster is for running the shop, not for editing it.
+- **The cluster is disposable.** `k3d cluster delete` is always allowed, and
+  rebuilding it from files is the proof that the files are complete.
+- **Name the context.** Scripts pass `--context k3d-mountain-breath`
+  explicitly, so that one day, with a production context on the same PC, a
+  habit cannot hit the wrong cluster.
+- **Versions** are pinned when a phase uses them. On 2026-12-17: k3s stable
+  v1.37.3, k3d v5.9.0, Gateway API v1.7.0, Flux v2.10.2, Helm v4.3.3. Docker
+  Desktop's `kubectl` is v1.36.1, within the one minor version of difference
+  that is supported.
+
+## 6. Shelf — after K10, only out of curiosity
+
+- **Write a small controller in Go**: a control loop of our own. The best
+  next step for a Go learner.
+- CloudNativePG: Postgres with a real replica and failover.
+- A second physical machine: the first time Kubernetes would give this shop
+  actual availability.
+- Argo CD beside Flux, to compare.
+- Log aggregation and tracing (BACKLOG §5, "Observability round two").
+
+## Sources
+
+- Ingress NGINX retirement: <https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/>; repository archived: <https://github.com/kubernetes/ingress-nginx>
+- k3s requirements and firewall rules: <https://docs.k3s.io/installation/requirements>
+- k3s memory profile: <https://docs.k3s.io/reference/resource-profiling>
+- `preStop` sleep without a shell, which our image does not have: <https://www.kubernetes.dev/resources/keps/3960/>
+- Gateway API in Traefik: <https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-gateway/>; configuring the Traefik bundled with k3s: <https://docs.k3s.io/helm>
