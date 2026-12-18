@@ -390,6 +390,10 @@ function NotificationsPanel({ user }: { user: User }) {
   const notifications = useNotifications(true)
   const setOrderUpdates = useSetOrderUpdates()
   const newsletter = useNewsletterToggle()
+  // Turning harvest notes on posts the footer's subscribe, so it can be
+  // refused the same ways (decision #114): said, not swallowed by a switch
+  // that silently flips back.
+  const subscribeErrors = useFieldErrors(newsletter.subscribe.error)
 
   const prefs = notifications.data
   const newsletterState = prefs?.newsletter ?? 'none'
@@ -426,6 +430,11 @@ function NotificationsPanel({ user }: { user: User }) {
         {newsletterState === 'pending' && (
           <p role="status" className="text-[0.8125rem] font-semibold text-brand-ink">
             {t('account:settingsScreen.harvestPending')}
+          </p>
+        )}
+        {subscribeErrors.formError && (
+          <p role="alert" className="text-[0.8125rem] font-semibold text-danger">
+            {subscribeErrors.formError}
           </p>
         )}
       </div>

@@ -182,7 +182,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// to bound guessing, and a guess that still costs the shop a query and
 	// a hash is a guess half-allowed. E8 pulls this forward from Phase 11 —
 	// this is the phase with auth open on the table.
-	if !s.limiter.allow(limitKey(r, req.Email)) {
+	if !s.allowAttempt(r, req.Email) {
 		s.respondError(w, http.StatusTooManyRequests, "too_many_attempts",
 			"too many attempts — try again later")
 		return

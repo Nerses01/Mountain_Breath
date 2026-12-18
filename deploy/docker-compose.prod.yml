@@ -44,6 +44,10 @@ services:
       MB_ENV: prod # the browser side is HTTPS (Cloudflare edge) → Secure session cookies on
       MB_DATABASE_URL: postgres://${POSTGRES_USER:-mb}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-mountain_breath}?sslmode=disable
       MB_UPLOADS_DIR: /uploads
+      # Whose X-Real-IP header the api believes: peers on a private network,
+      # i.e. our nginx. Nothing else can connect — this service publishes no
+      # port. Unset, every visitor counts as one in the login limiter.
+      MB_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       # The origin the BROWSER uses (emailed links, OAuth redirects).
       # Derived from the tunnel's hostname so it cannot drift from it.
       MB_PUBLIC_URL: https://${DOMAIN:?set the site domain in deploy/.env}
@@ -54,6 +58,8 @@ services:
       MB_SMTP_USERNAME: ${MB_SMTP_USERNAME:-}
       MB_SMTP_PASSWORD: ${MB_SMTP_PASSWORD:-}
       MB_MAIL_FROM: ${MB_MAIL_FROM:-}
+      # Empty = the api's default, Resend's free plan of 100 (decision #114).
+      MB_MAIL_DAILY_LIMIT: ${MB_MAIL_DAILY_LIMIT:-}
       MB_GOOGLE_CLIENT_ID: ${MB_GOOGLE_CLIENT_ID:-}
       MB_GOOGLE_CLIENT_SECRET: ${MB_GOOGLE_CLIENT_SECRET:-}
       MB_BANK_RECIPIENT: ${MB_BANK_RECIPIENT:-}
@@ -70,6 +76,9 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+    # Docker sends SIGTERM, waits this long, then kills. Must exceed the api's
+    # own 10s shutdownGrace (cmd/api/main.go); Docker's default is also 10s.
+    stop_grace_period: 15s
     restart: unless-stopped
 
   migrate:

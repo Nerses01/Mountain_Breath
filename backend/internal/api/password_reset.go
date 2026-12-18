@@ -57,7 +57,7 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.limiter.allow(limitKey(r, email)) {
+	if !s.allowAttempt(r, email) {
 		s.respondError(w, http.StatusTooManyRequests, "too_many_attempts",
 			"too many attempts — try again later")
 		return
@@ -71,6 +71,24 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Error("looking up user for reset", "error", err)
 		s.respondError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+
+	// The shop's mail allowance (decision #114), asked only now, for an
+	// account that exists. Asked before the lookup, invented addresses
+	// (free for a stranger) would use up the allowance the real customers
+	// need. And a refusal answers the same 204: a different answer would
+	// tell the caller that this address has an account. The page already
+	// says "if the address is ours", so silence keeps its promise.
+	allowed, err := s.spendMail(r.Context(), mailPasswordReset)
+	if err != nil {
+		s.log.Error("spending reset mail allowance", "error", err)
+		s.respondError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !allowed {
+		s.log.Warn("reset mail allowance used up for today; link not sent", "user", user.ID)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 

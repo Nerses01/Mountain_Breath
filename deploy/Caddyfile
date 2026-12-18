@@ -8,9 +8,18 @@
 {$DOMAIN} {
 	encode gzip
 	
-	# Intercept any request starting with /api/ and send it to the C++ backend
-	reverse_proxy /api/* api:8080
+	# Intercept any request starting with /api/ and send it to the backend,
+	# and tell it who is asking. The api believes X-Real-IP from any peer on
+	# the compose network, Caddy included, and Caddy would otherwise pass on
+	# whatever X-Real-IP the visitor typed.
+	reverse_proxy /api/* api:8080 {
+		header_up X-Real-IP {remote_host}
+	}
 	
-	# Send everything else (HTML, CSS, JS) to the frontend container
-	reverse_proxy web:80
+	# Send everything else (HTML, CSS, JS) to the frontend container,
+	# minus Cloudflare's header: with no Cloudflare in front, only a forger
+	# would send it, and nginx.conf trusts it from this network.
+	reverse_proxy web:80 {
+		header_up -CF-Connecting-IP
+	}
 }

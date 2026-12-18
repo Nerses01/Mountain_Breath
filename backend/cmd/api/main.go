@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +21,22 @@ import (
 	"github.com/Nerses01/Mountain_Breath/backend/internal/mail"
 	"github.com/Nerses01/Mountain_Breath/backend/internal/store"
 )
+
+// shutdownSignals are the ways this process is asked to stop. Interrupt
+// (SIGINT) is Ctrl+C in a terminal. SIGTERM is what Docker, systemd and
+// Kubernetes send, and a signal nobody registers for keeps its default action:
+// the process dies on the spot. With only Interrupt here, the graceful shutdown
+// below worked on a developer's desk and never once ran in production.
+var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
+
+// shutdownGrace is how long in-flight requests get to finish. Whoever stops
+// the process must wait LONGER before killing it: stop_grace_period in the
+// compose files, terminationGracePeriodSeconds in Kubernetes.
+//
+// It has a price under Compose, which starts the new process only after this
+// one is gone: while the last request finishes, the door is already closed to
+// everybody else (decision #113).
+const shutdownGrace = 10 * time.Second
 
 func main() {
 	// `api healthcheck` probes the running server and exits 0/1. It exists
@@ -63,8 +81,8 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	// ctx is cancelled the moment the process receives Ctrl+C.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// ctx is cancelled the moment the process is asked to stop.
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
 	defer stop()
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
@@ -85,6 +103,7 @@ func run(logger *slog.Logger) error {
 	// future reporting session may well want it). Measured: the catalog
 	// p95 fell from 3,090ms to under the 200ms SLO with this one line.
 	poolCfg.ConnConfig.RuntimeParams["jit"] = "off"
+	poolCfg.MaxConns = cfg.DBMaxConns // wins over a pool_max_conns in the DSN
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
@@ -99,7 +118,7 @@ func run(logger *slog.Logger) error {
 	if err := pool.Ping(pingCtx); err != nil {
 		return err
 	}
-	logger.Info("database connected")
+	logger.Info("database connected", "max_conns", cfg.DBMaxConns)
 
 	if err := os.MkdirAll(cfg.UploadsDir, 0o755); err != nil {
 		return fmt.Errorf("creating uploads dir: %w", err)
@@ -114,7 +133,7 @@ func run(logger *slog.Logger) error {
 			Addr: cfg.SMTPAddr, From: cfg.MailFrom,
 			Username: cfg.SMTPUsername, Password: cfg.SMTPPassword,
 		}
-		logger.Info("mail via SMTP", "addr", cfg.SMTPAddr)
+		logger.Info("mail via SMTP", "addr", cfg.SMTPAddr, "daily_limit", cfg.MailDailyLimit)
 	}
 
 	srv := &http.Server{
@@ -128,6 +147,8 @@ func run(logger *slog.Logger) error {
 				BankDetails: domain.BankDetails{
 					Recipient: cfg.BankRecipient, Bank: cfg.BankName, Account: cfg.BankAccount,
 				},
+				TrustedProxies: cfg.TrustedProxies,
+				MailDailyLimit: cfg.MailDailyLimit,
 			}, store.NewPoolCollector(pool)).Routes(),
 		// Never run an HTTP server without timeouts: a client that sends
 		// its request one byte per minute would otherwise hold a goroutine
@@ -137,28 +158,42 @@ func run(logger *slog.Logger) error {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// ListenAndServe blocks, so it runs in its own goroutine; run keeps
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return err // e.g. port already in use
+	}
+	// trusted_proxies is logged because an empty list behind a proxy breaks
+	// nothing visibly: the login limiter just counts everyone as one visitor.
+	logger.Info("server starting", "addr", cfg.Addr, "env", cfg.Env,
+		"trusted_proxies", cfg.TrustedProxies)
+	return serve(ctx, logger, srv, ln)
+}
+
+// serve answers requests on ln until ctx is cancelled, then shuts down
+// gracefully. Separate from run so a test can drive it without a database.
+func serve(ctx context.Context, logger *slog.Logger, srv *http.Server, ln net.Listener) error {
+	// Serve blocks, so it runs in its own goroutine; this function keeps
 	// going and waits for the shutdown signal below.
 	serveErr := make(chan error, 1)
 	go func() {
-		logger.Info("server starting", "addr", cfg.Addr, "env", cfg.Env)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 		}
 	}()
 
 	select {
 	case err := <-serveErr:
-		return err // e.g. port already in use
-	case <-ctx.Done(): // Ctrl+C
+		return err
+	case <-ctx.Done(): // one of shutdownSignals
 	}
 
-	// Grace period: stop accepting new connections, wait up to 10s for
-	// in-flight requests to finish, then give up and close hard.
-	shutdownCtx, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel2()
+	// Stop accepting new connections, wait for in-flight requests to
+	// finish, then give up and close hard. A fresh context on purpose: ctx
+	// is already cancelled, so deriving from it would leave no time at all.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
 
-	logger.Info("shutting down", "grace_period", "10s")
+	logger.Info("shutting down", "grace_period", shutdownGrace.String())
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
 		return err

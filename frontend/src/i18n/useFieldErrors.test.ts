@@ -42,6 +42,29 @@ describe('useFieldErrors', () => {
     expect(result.current.fieldError('password')).toBe('Use at least 8 characters')
   })
 
+  it('translates a form-level code by language', async () => {
+    await i18n.changeLanguage('ru')
+    const { result } = renderHook(() =>
+      useFieldErrors(new ApiError(429, 'mail_quota_reached', 'no more confirmation emails today')),
+    )
+
+    // The server's sentence is English; the reader of /ru is not.
+    expect(result.current.formError).toBe(
+      'Сегодня мы больше не можем отправлять письма с подтверждением. Попробуйте завтра.',
+    )
+    await i18n.changeLanguage('en')
+  })
+
+  it('shows the server sentence for a form-level code the catalogue lacks', () => {
+    const { result } = renderHook(() =>
+      useFieldErrors(new ApiError(409, 'some_future_code', 'the server explains itself')),
+    )
+
+    // Exactly what every form showed before the catalogue existed.
+    expect(result.current.formError).toBe('the server explains itself')
+    expect(result.current.hasFormError).toBe(true)
+  })
+
   it('falls back to a generic sentence for an unknown code', () => {
     const { result } = renderHook(() =>
       useFieldErrors(errorWith({ slug: 'code_added_after_this_catalogue' })),

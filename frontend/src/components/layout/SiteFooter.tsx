@@ -196,6 +196,15 @@ function NewsletterSignup() {
               {errors.fieldError('email')}
             </p>
           )}
+          {/* A refusal of the whole request: the attempt limiter, or the
+              shop's daily allowance of confirmation emails (decision #114).
+              Before this line the form showed nothing for either; the
+              button simply woke up again. */}
+          {errors.formError && (
+            <p role="alert" className="text-xs text-danger">
+              {errors.formError}
+            </p>
+          )}
         </form>
       )}
     </div>
