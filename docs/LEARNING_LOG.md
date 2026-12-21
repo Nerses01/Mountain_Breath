@@ -17,6 +17,37 @@ Template for an entry:
 
 ---
 
+## 2026-12-21 — K3: the whole shop from one command (decisions #117, #118)
+
+**Worked on:** first the deploy job, which now runs the migration on its own
+before Compose replaces anything. Then K3: `kubectl apply -k` turns an empty
+cluster into a working shop in 115 s. The nginx config became a template,
+uploads got a disk, mail lands in Mailpit, and Playwright can test any running
+site. All 13 tests pass against the cluster.
+
+**Learned:**
+- *Replacing and starting are separate steps.* Compose removes the old
+  containers first and only then honours `depends_on`. A check that must be
+  able to say "stop" has to run before `up`, not inside it.
+- *Configuration belongs to the place, not the image.* The same web image runs
+  on two networks because the DNS server and the API's name are read at start.
+- *A program in a Pod finds "api" by trying suffixes.* `/etc/resolv.conf` lists
+  them, and the C library tries each. nginx has its own resolver, which does
+  not, so it needs the full name.
+- *A name that contains a hash of the content turns an edit into a rollout.*
+  Like a content-addressed file name in Vite's `/assets/`: new content, new
+  name, and everything that refers to it has to follow.
+- *That same trick breaks whatever cannot change.* A Job's template is
+  immutable, so it must not refer to a name that moves.
+- *Test the test.* My first photo check compared two identical hashes. Both
+  were the hash of an empty string, because the upload had been refused.
+
+**Questions / to revisit:**
+- The Break-it questions in PLAN_KUBERNETES K3, answered before running them.
+- A Pod is ready 341 ms before it answers: K4.
+
+---
+
 ## 2026-12-18 — K2: Postgres, migrations and secrets in the cluster (decision #116)
 
 **Worked on:** the catalogue now answers from inside the cluster. Postgres is a

@@ -72,6 +72,7 @@ docker compose -f deploy/docker-compose.yml up --build
 k3d cluster create --config deploy/k8s/k3d.yaml
 k3d image import mountain-breath-api:local mountain-breath-web:local --cluster mountain-breath   # the node can't see Docker's images; exits 0 even on ERRO
 kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
+kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025   # the cluster's mailbox, http://localhost:8025
 k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```
 
@@ -95,6 +96,7 @@ npm run test:watch
 npx vitest run src/lib/format.test.ts        # single file
 npm run e2e                                  # Playwright; starts/reuses both dev servers, needs Postgres up
 npx playwright test --debug
+$env:E2E_BASE_URL = 'http://localhost:8088'; npm run e2e; Remove-Item Env:E2E_BASE_URL   # against a running site (here the cluster), no dev servers
 ```
 
 CI runs `go test -race`; on Windows `-race` needs a cgo C toolchain, so plain

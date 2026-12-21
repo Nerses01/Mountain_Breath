@@ -313,12 +313,15 @@ happens, the question gets a session:
       done and the storefront loads at :8088; left: the Break-it answers
       and telling the story without notes. **K2 built** 2026-12-18
       (decision #116): Postgres, the API with its own migrations and the
-      seed data run in the cluster; left: its Break-it answers. Next: K3.
-- [ ] **A failed migration takes the production API down** (found
+      seed data run in the cluster; left: its Break-it answers. **K3
+      built** 2026-12-21 (decision #118): one command gives the whole shop,
+      and all Playwright tests pass against it; left: its Break-it
+      answers. Next: K4.
+- [x] **A failed migration takes the production API down** (found
       2026-12-18 in K2, older than it): `docker compose up -d` removes the
-      old API container before the `migrate` service runs. Fix: the deploy
-      job runs `docker compose run --rm migrate` first, and stops there if
-      it fails.
+      old API container before the `migrate` service runs. *Fixed
+      2026-12-21 (decision #117):* the deploy job runs `docker compose run
+      --rm migrate` first, and stops there if it fails.
 - [ ] TypeScript fundamentals (official handbook) + React quick start —
       Phase 3's line, long since absorbed in practice; kept as a
       deliberate study pass through the handbook (P3).

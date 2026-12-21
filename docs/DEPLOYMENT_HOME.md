@@ -275,19 +275,20 @@ a tiny change and `gh run watch`.
 
 ### When a migration fails
 
-The api image carries its own migrations (decision #116), and the
-`migrate` service applies them before the API starts. If one fails, the
-deploy job stops with `service "migrate" didn't complete successfully` and
-**the shop has no API**: Compose has already removed the old container. The
-data is intact, because each migration applies whole or not at all; only a
-"dirty" mark is left. 🖥️ Read the reason first:
+The api image carries its own migrations (decision #116). The deploy job
+applies them with `docker compose run --rm migrate` before `up -d` touches
+anything (decision #117). If one fails, the job fails at that step and **the
+old release keeps serving**. The data is intact, because each migration
+applies whole or not at all; only a "dirty" mark is left. The job's log holds
+the reason (the run's container is removed with it). The mark:
 
 ```bash
-docker compose -f deploy/docker-compose.prod.yml logs migrate
 docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c \
   "select version, dirty from schema_migrations"
 ```
 
+- Nothing is urgent: the old containers keep the shop up, and even after a
+  reboot they start from the image they were made from, not from `:latest`.
 - **Fastest:** revert the merge on `master`. The older release starts on the
   marked database and only logs a warning.
 - **Then, before deploying the corrected migration**, clear the mark by hand.
@@ -300,6 +301,10 @@ docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d 
 
 A release from before #116 expects the SQL files in a folder on the server, so
 going back that far needs the compose file of that commit as well.
+
+**Deploying by hand?** Run the same three commands the job runs, in this
+order: `pull`, `run --rm migrate`, `up -d`. A bare `up -d` brings back the
+outage this section began with.
 
 ## 10. Backups
 
@@ -583,7 +588,7 @@ edge without ever reaching the laptop.
 
    That toggle warns about `ERR_TOO_MANY_REDIRECTS` "if your origin
    also forces HTTPS redirects". Ours does not, and the proof is one
-   line of [nginx.conf](../frontend/nginx.conf): `listen 80;` with no
+   line of [nginx.conf.template](../frontend/nginx.conf.template): `listen 80;` with no
    `return 301 https://` anywhere, and no scheme redirect in the API
    either. The loop it warns about needs an origin that answers "use
    https" to the plain-http request Cloudflare forwards; ours never

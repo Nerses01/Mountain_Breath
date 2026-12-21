@@ -318,7 +318,7 @@ docker compose -f deploy/docker-compose.prod.yml up -d \
 |---|---|
 | See status | `docker compose -f deploy/docker-compose.prod.yml ps` |
 | Tail API logs | `docker compose -f deploy/docker-compose.prod.yml logs -f api` |
-| Manual deploy | `git pull && docker compose -f deploy/docker-compose.prod.yml pull && docker compose -f deploy/docker-compose.prod.yml up -d` |
+| Manual deploy | `git pull && docker compose -f deploy/docker-compose.prod.yml pull && docker compose -f deploy/docker-compose.prod.yml run --rm -T migrate && docker compose -f deploy/docker-compose.prod.yml up -d` (migrate first: decision #117) |
 | Backup now | `bash deploy/backup.sh` (the timer does this nightly at 03:30) |
 | Backup status | `systemctl list-timers mb-backup.timer` · `journalctl -u mb-backup --since yesterday` |
 | Prove a backup restores | `bash deploy/restore.sh --drill latest` |

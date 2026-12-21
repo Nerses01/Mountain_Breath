@@ -279,7 +279,8 @@ so a failed one leaves only its mark.)*
 - A release with a broken migration, deployed on purpose: the catalogue
   answered 200 throughout, and `rollout undo` worked. Compose does worse:
   `up -d` removes the old API container *before* it runs the migration, so a
-  failed one leaves no API at all (tried with a throwaway project).
+  failed one leaves no API at all (tried with a throwaway project). Fixed in
+  the deploy job, 2026-12-21: decision #117.
 - `k3d image import` **exits 0 when it fails.** One multi-platform image in
   the list (`postgres:17-alpine`) makes containerd reject the whole archive.
   Read the output for `ERRO`.
@@ -309,14 +310,21 @@ contains a hash of the content*, so a changed config forces new Pods; cluster
 DNS; file ownership on volumes (`fsGroup`).
 
 **Build**
-- [ ] Turn `nginx.conf` into a template with two variables: the DNS server
-      and the API's host name. One file then serves Compose and Kubernetes.
-- [ ] Volume for `/uploads`, writable by the API's user (uid 65532).
-- [ ] Move `web`'s NodePort from the base to the local overlay: a fixed port
-      on the node is a fact about this laptop, not about the shop.
-- [ ] Mailpit in the local overlay, so mail can be seen.
-- [ ] Let Playwright target a running site: `E2E_BASE_URL` set → do not
-      start the dev servers.
+- [x] *(2026-12-21, decision #118)* Turn `nginx.conf` into a template with
+      two variables: the DNS server and the API's host name. One file then
+      serves Compose and Kubernetes:
+      [nginx.conf.template](../frontend/nginx.conf.template).
+- [x] *(2026-12-21)* The API's settings as a generated ConfigMap, so a
+      changed setting is a rollout:
+      [base/kustomization.yaml](../deploy/k8s/base/kustomization.yaml).
+- [x] *(2026-12-21)* Volume for `/uploads`, writable by the API's user (uid
+      65532).
+- [x] *(2026-12-21)* Move `web`'s NodePort from the base to the local
+      overlay: a fixed port on the node is a fact about this PC, not about
+      the shop.
+- [x] *(2026-12-21)* Mailpit in the local overlay, so mail can be seen.
+- [x] *(2026-12-21)* Let Playwright target a running site: `E2E_BASE_URL`
+      set → do not start the dev servers.
 
 **Trap, tested:** the shipped config names Docker's own DNS server
 (`resolver 127.0.0.11`). Without Docker's DNS, pages load but every API call
@@ -324,10 +332,39 @@ is a `502`. The official nginx image can fill in the right address at start;
 tested with our config, it works. nginx also ignores DNS search suffixes, so
 the API needs its full name: `api.mountain-breath.svc.cluster.local`.
 
+**Seen on the way** (2026-12-21)
+- From an empty machine to a seeded, working shop in **115 s**.
+- *A generated name must not reach a Job.* The seed Job read the `api`
+  ConfigMap. A Job's Pod template can never change, so the first edited
+  setting would have made every later `apply` fail. The Job now carries its
+  own database address. (Applying K3 over a K2 cluster fails the same way,
+  once: delete the Job first.)
+- *Old generated ConfigMaps stay behind.* `apply` creates and updates, and
+  never deletes what has left the files. Flux does (K9).
+- *Ready is not the same as answering.* With no probe, a Pod is ready as soon
+  as its process has started. The API answered 341 ms later; until then,
+  visitors get a 502. That gap is K4's subject.
+- `fsGroup` is applied here but not needed: k3s's local disks are writable by
+  everyone. A cloud disk belongs to root, and there it is what makes uploads
+  work.
+- For K8: nginx writes its finished config at start, so a read-only root
+  filesystem needs a writable `/etc/nginx/conf.d`.
+
+**Break it**
+- Give `web` the short name, `MB_API_HOST=api`. Pages load, the API does
+  not. Yet `wget http://api:8080/health` inside the same Pod works. Why?
+- Edit a setting in the overlay and apply. What gets replaced, and what is
+  left behind? Then edit the `postgres` ConfigMap the same way.
+- Delete the `uploads` claim while the API runs. What does Kubernetes do,
+  and when does it finish?
+
 **Done when**, starting from an empty cluster, `kubectl apply -k
 deploy/k8s/overlays/local` gives a working shop, the Playwright purchase
 journey passes against it, and an uploaded photo survives deleting the API
 Pod.
+- ✅ *(2026-12-21)* All 13 Playwright tests pass against the cluster, and a
+  photo was byte-identical after its API Pod was replaced.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K4 — Releases with no lost requests ⭐
 
