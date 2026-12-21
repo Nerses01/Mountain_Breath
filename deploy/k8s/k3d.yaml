@@ -48,7 +48,7 @@ kubeAPI:
   hostPort: "6445"
 
 # Browser → this PC's 8088 → the node container's 30080, the NodePort that
-# deploy/k8s/base/web.yaml asks for. Also bound to this PC only. `:direct`
+# deploy/k8s/overlays/local asks for. Also bound to this PC only. `:direct`
 # publishes the port on the node container itself; k3d's default would
 # route it through the load balancer disabled below, and refuse.
 ports:

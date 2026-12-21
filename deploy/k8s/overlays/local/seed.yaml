@@ -29,11 +29,14 @@ spec:
           image: mountain-breath-api:local
           imagePullPolicy: IfNotPresent
           args: [migrate]
-          envFrom:
-            - configMapRef:
-                name: api
-          env: &password
-            - name: PGPASSWORD
+          # Written out, not taken from the api's ConfigMap: that name
+          # changes with its content, and a Job's Pod template can never
+          # change. The next edited setting would make `apply` fail here.
+          env:
+            - name: MB_DATABASE_URL
+              value: postgres://mb@postgres:5432/mountain_breath?sslmode=disable
+            - &password
+              name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: postgres
@@ -54,7 +57,8 @@ spec:
             - --single-transaction
             - --quiet
             - --file=/seed/seed.sql
-          env: *password
+          env:
+            - *password
           volumeMounts:
             - name: seed
               mountPath: /seed

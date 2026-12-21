@@ -1,10 +1,7 @@
 # The storefront: nginx serving the built React app and proxying /api
-# (frontend/Dockerfile, frontend/nginx.conf). PLAN_KUBERNETES K1.
-#
-# The first workload because it starts without the API: nginx.conf resolves
-# the API's name per request, not at startup. In this cluster every API call
-# still fails (502), because nginx.conf names Docker's DNS server, which a
-# Pod does not have. Expected until K3.
+# (frontend/Dockerfile, frontend/nginx.conf.template). PLAN_KUBERNETES K1
+# and K3. It starts without the API, because nginx looks the API's name up
+# per request, not at startup.
 #
 # Not here yet, on purpose: probes, and resource requests and limits (both
 # K4), running as a non-root user (K8).
@@ -41,6 +38,13 @@ spec:
           # would ask Docker Hub for an image that is not there.
           image: mountain-breath-web:local
           imagePullPolicy: IfNotPresent
+          # Filled into nginx.conf.template when the container starts. The
+          # full name, <service>.<namespace>.svc.cluster.local, because
+          # nginx does not try the search suffixes that let every other
+          # program in a Pod say just "api".
+          env:
+            - name: MB_API_HOST
+              value: api.mountain-breath.svc.cluster.local
           ports:
             - name: http
               containerPort: 80
@@ -57,14 +61,11 @@ metadata:
     app.kubernetes.io/name: web
     app.kubernetes.io/part-of: mountain-breath
 spec:
-  # NodePort: open the same port on every node, here one. k3d.yaml maps this
-  # PC's 127.0.0.1:8088 to it. A local-cluster detail: when K3 splits base
-  # and overlays, this moves to the local overlay.
-  type: NodePort
+  # ClusterIP, the default type: reachable inside the cluster only. How a
+  # visitor gets in differs per environment, so an overlay says it.
   selector:
     app.kubernetes.io/name: web
   ports:
     - name: http
       port: 80           # the Service's own port, on its cluster IP
       targetPort: http   # the container port, by name: survives a renumbering
-      nodePort: 30080    # 30000–32767 is the NodePort range

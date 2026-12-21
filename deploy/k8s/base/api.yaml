@@ -1,25 +1,28 @@
-# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2.
+# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2 and K3. Its settings
+# are generated in kustomization.yaml.
 #
-# Not here yet, on purpose: a volume for /uploads, so an uploaded photo dies
-# with its Pod (K3); probes, resource requests and limits (K4); a second
-# replica (K5).
+# Not here yet, on purpose: probes, resource requests and limits (K4); a
+# second replica (K5).
+
+# The disk for uploaded photos and videos. Without it, /uploads would be a
+# folder in the container, and every photo would die with its Pod.
+#
+# ReadWriteOnce: one NODE at a time may mount it, which is not the same as
+# one Pod. During a rollout the old and the new Pod share it, because both
+# run on this one node. Two replicas on two nodes could not: K5 meets that.
 apiVersion: v1
-kind: ConfigMap
+kind: PersistentVolumeClaim
 metadata:
-  name: api
+  name: uploads
   namespace: mountain-breath
   labels:
     app.kubernetes.io/name: api
     app.kubernetes.io/part-of: mountain-breath
-data:
-  # No password in the address. pgx, like psql and every other Postgres
-  # client, takes it from PGPASSWORD when the address has none. So only one
-  # value is secret, and it needs no URL-escaping.
-  MB_DATABASE_URL: postgres://mb@postgres:5432/mountain_breath?sslmode=disable
-  MB_UPLOADS_DIR: /uploads
-  # Whose X-Real-IP is believed (decision #111): k3s gives Pods addresses
-  # in 10.42.0.0/16, so this is "our nginx, and nobody from outside".
-  MB_TRUSTED_PROXIES: 10.42.0.0/16
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -40,6 +43,12 @@ spec:
         app.kubernetes.io/name: api
         app.kubernetes.io/part-of: mountain-breath
     spec:
+      # The image runs as uid 65532, and a new disk usually belongs to root.
+      # With fsGroup, the kubelet gives the volume's files to this group and
+      # adds it to the process, before the containers start. In Compose the
+      # image's own /uploads folder did that job (backend/Dockerfile).
+      securityContext:
+        fsGroup: 65532
       # Runs to the end before the container below starts, every time a Pod
       # is created. There is no depends_on: until Postgres answers, this
       # fails and the kubelet runs it again, pausing longer each time
@@ -73,6 +82,13 @@ spec:
           # in step. Plain YAML, resolved before Kubernetes sees it.
           envFrom: *api-config
           env: *api-secrets
+          volumeMounts:
+            - name: uploads
+              mountPath: /uploads
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: uploads
 ---
 # ClusterIP, the default type: reachable inside the cluster only. Visitors
 # come through web; the API has no door of its own, as in Compose.
