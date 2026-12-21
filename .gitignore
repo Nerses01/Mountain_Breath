@@ -26,6 +26,7 @@ playwright-report/
 .env
 .env.*
 !.env.example
+!.env.secret.example
 *.token
 deploy/backup.env
 

@@ -1,16 +1,23 @@
 # The local learning cluster (docs/PLAN_KUBERNETES.md, K1), as a file.
-# From nothing to the storefront at http://localhost:8088, in about 30 s:
+# From nothing to a seeded shop in two or three minutes, half of it spent
+# downloading Postgres. The storefront is at http://localhost:8088. Once,
+# before the first run: copy overlays/local/.env.secret.example to
+# .env.secret beside it, and edit it.
 #
+#   docker compose -f deploy/docker-compose.yml build api web   # only if the code changed
 #   k3d cluster create --config deploy/k8s/k3d.yaml
-#   docker compose -f deploy/docker-compose.yml build web   # only if the code changed
-#   k3d image import mountain-breath-web:local --cluster mountain-breath
-#   kubectl --context k3d-mountain-breath apply -f deploy/k8s/base/
+#   k3d image import mountain-breath-api:local mountain-breath-web:local --cluster mountain-breath
+#   kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
 #
 #   k3d cluster stop mountain-breath          # frees ~700 MB; `start` resumes
 #   k3d cluster delete mountain-breath        # always allowed: rebuild from files
 #
 # The import is the step no file does for you: the node runs its own
 # containerd, with its own image store, and cannot see Docker's images.
+# Read its output: on a failure it logs ERRO but still exits 0 and says
+# "Successfully imported". Do not add postgres:17-alpine to it. Docker lists
+# that image for eight processors but holds the files of one, containerd
+# then rejects the whole archive, and our images with it.
 #
 # k3d runs k3s inside Docker: each Kubernetes node is one container. k3s is
 # the same distribution the laptop would run (K10), so nothing learned here

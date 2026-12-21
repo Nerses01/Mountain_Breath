@@ -1,0 +1,93 @@
+# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2.
+#
+# Not here yet, on purpose: a volume for /uploads, so an uploaded photo dies
+# with its Pod (K3); probes, resource requests and limits (K4); a second
+# replica (K5).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: mountain-breath
+data:
+  # No password in the address. pgx, like psql and every other Postgres
+  # client, takes it from PGPASSWORD when the address has none. So only one
+  # value is secret, and it needs no URL-escaping.
+  MB_DATABASE_URL: postgres://mb@postgres:5432/mountain_breath?sslmode=disable
+  MB_UPLOADS_DIR: /uploads
+  # Whose X-Real-IP is believed (decision #111): k3s gives Pods addresses
+  # in 10.42.0.0/16, so this is "our nginx, and nobody from outside".
+  MB_TRUSTED_PROXIES: 10.42.0.0/16
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      # Runs to the end before the container below starts, every time a Pod
+      # is created. There is no depends_on: until Postgres answers, this
+      # fails and the kubelet runs it again, pausing longer each time
+      # (Init:Error, then Init:CrashLoopBackOff: normal in the first
+      # seconds of a new cluster).
+      #
+      # If a migration fails, the new Pod never becomes ready and the old
+      # one keeps serving.
+      initContainers:
+        - name: migrate
+          image: mountain-breath-api:local
+          imagePullPolicy: IfNotPresent
+          args: [migrate] # args follow the image's ENTRYPOINT: /api migrate
+          envFrom: &api-config
+            - configMapRef:
+                name: api
+          env: &api-secrets
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+      containers:
+        - name: api
+          image: mountain-breath-api:local
+          imagePullPolicy: IfNotPresent # see web.yaml
+          ports:
+            - name: http
+              containerPort: 8080
+          # YAML's own alias: the same lists as above, not a copy to keep
+          # in step. Plain YAML, resolved before Kubernetes sees it.
+          envFrom: *api-config
+          env: *api-secrets
+---
+# ClusterIP, the default type: reachable inside the cluster only. Visitors
+# come through web; the API has no door of its own, as in Compose.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

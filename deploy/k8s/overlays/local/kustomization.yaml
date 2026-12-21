@@ -1,0 +1,28 @@
+# The learning cluster on this PC: the base, plus what only it needs
+# (PLAN_KUBERNETES K2).
+#
+#   cp deploy/k8s/overlays/local/.env.secret.example deploy/k8s/overlays/local/.env.secret   # then edit it
+#   kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
+#   kubectl --context k3d-mountain-breath kustomize deploy/k8s/overlays/local   # print it, apply nothing
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mountain-breath
+resources:
+  - ../../base
+  # A folder with its own kustomization.yaml, because Kustomize refuses to
+  # read single files from outside this one.
+  - ../../../../backend/seed
+  - seed.yaml
+
+# Written into the cluster from the git-ignored .env.secret. Without that
+# file, apply stops here with "no such file".
+secretGenerator:
+  - name: postgres
+    envs: [.env.secret]
+    options:
+      # Kustomize normally appends a hash of the content to the name, so
+      # that new content means new Pods (K3 uses that for nginx's config).
+      # Not for this password: Postgres ignores a new one once its data
+      # exists, so rolling the Pods would only lock the API out. Changing a
+      # database password is a procedure, not an edit.
+      disableNameSuffixHash: true

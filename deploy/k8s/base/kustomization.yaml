@@ -1,0 +1,13 @@
+# What is true in every environment (PLAN_KUBERNETES K2). Kustomize is built
+# into kubectl: `apply -k <folder>` reads the folder's kustomization.yaml
+# instead of every file in it.
+#
+# The base cannot be applied on its own: the Secret that postgres.yaml and
+# api.yaml refer to comes from an overlay, like a pure virtual function.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - api.yaml
+  - web.yaml
