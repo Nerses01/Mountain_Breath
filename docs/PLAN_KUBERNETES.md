@@ -387,28 +387,68 @@ closed door. The fix is a short `preStop` sleep: keep serving until the news
 has spread, *then* receive SIGTERM and finish (K0's fix).
 
 **Build**
-- [ ] `maxUnavailable: 0`, `maxSurge: 1`: start the new Pod, wait until it
-      is ready, then stop the old one. This closes the gap even with one
-      replica.
-- [ ] Readiness on `/readyz`, liveness on `/livez`. **Never** check the
-      database in liveness: a one-minute Postgres restart would restart
-      every healthy API too.
-- [ ] Requests and limits from measurement. Idle today: API 4 MB, nginx
-      13 MB, Postgres 67 MB; measure again under k6 before choosing.
-- [ ] Images tagged by commit SHA, never `:latest`.
-- [ ] A new rule for migrations: **expand, then contract.** For a few
-      seconds two versions share one schema, so a column is dropped one
-      release *after* the code stops reading it.
+- [x] *(2026-12-21, decision #119)* `maxUnavailable: 0`, `maxSurge: 1`:
+      start the new Pod, wait until it is ready, then stop the old one. This
+      closes the gap even with one replica.
+- [x] *(2026-12-21)* Readiness on `/readyz`, liveness on `/livez`.
+      **Never** check the database in liveness: a one-minute Postgres restart
+      would restart every healthy API too.
+- [x] *(2026-12-21, decision #120)* Requests and limits from measurement,
+      in the table below. Measuring first found a bug in the uploads.
+- [x] *(2026-12-21)* Images tagged by commit SHA, never `:latest`:
+      [release.ps1](../deploy/k8s/release.ps1) builds, tags, copies in,
+      applies and waits. CI has always pushed a SHA tag beside `:latest`.
+- [x] *(2026-12-21, in decision #119)* A new rule for migrations: **expand,
+      then contract.** For a few seconds two versions share one schema, so a
+      column is dropped one release *after* the code stops reading it.
+
+**Before and after** (dev PC, 50 requests/s, API and nginx released together):
+
+| One release | Failed | First to last failure |
+|---|---|---|
+| K3: rolling, but no probes and no pause | 51 | 1.00 s |
+| K4, three in a row | 0, 0, 0 | - |
+| K4, with requests still in progress when SIGTERM arrives | 0 | - |
+
+**Memory** (MB of the process's own, under k6 with five 49 MB videos uploaded
+at once):
+
+| | Idle | Peak | Request | Limit |
+|---|---|---|---|---|
+| API, before the upload fix | 9 | **642** | | |
+| API | 8 | 26 | 64 Mi | 128 Mi |
+| nginx | 9 | 10 | 32 Mi | 128 Mi |
+| Postgres | 30 | 65 | 256 Mi | 512 Mi |
+
+**Seen on the way** (2026-12-21)
+- *Rolling updates alone do not close the gap.* Kubernetes' defaults already
+  start the new Pod first, and K3 still lost 51 requests. What was missing:
+  knowing when the new Pod can answer, and a pause before the old one stops.
+- *A limit that is too low passes the release.* With 8 Mi the API started,
+  became ready and served 50 requests/s. The first video upload killed it.
+- *A Job must not name anything a release changes.* The seed Job used the api
+  image, whose tag now moves. It waits for `/readyz` instead.
+- *`rollout undo` leaves the files and the cluster in disagreement.* The next
+  `apply` compares with the last file applied, not with what runs, and can
+  mix the two. A second `undo` goes back to the bad version, not one further.
+  So: undo to stop the damage, then release properly.
+- Reading a container's memory takes care: the total includes file cache,
+  which the kernel gives back. Only `anon` in `memory.stat` gets it killed.
 
 **Break it**
 - Release a version whose `/readyz` always fails. Who notices? Then
   `kubectl rollout undo`.
 - Freeze the API process, as in P4. Time how long until it is replaced.
-- Set the memory limit far too low and find the word `OOMKilled`.
+- Set the API's memory limit to 8 Mi (the request too) and release. Browse,
+  then upload a video in the admin. When does the word `OOMKilled` appear?
 
 **Done when** `load/deploy-gap.js` reports **0 failed requests** in three
-releases in a row, one of them with a 5-second request in progress; a frozen API is replaced without help, and a bad release
-never reaches a customer.
+releases in a row, one of them with a 5-second request in progress; a frozen
+API is replaced without help, and a bad release never reaches a customer.
+- ✅ *(2026-12-21)* 0 failed in four releases. A frozen API was out of the
+  Service after 13 s and answering again after 38 s. A release that never got
+  ready, and its undo, cost 0 of 1101 requests.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K5 — Two replicas that behave as one
 

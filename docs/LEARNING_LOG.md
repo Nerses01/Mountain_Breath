@@ -17,6 +17,38 @@ Template for an entry:
 
 ---
 
+## 2026-12-21 — K4: releases with no lost requests (decisions #119, #120)
+
+**Worked on:** probes, the stopping sequence, memory limits, and
+[release.ps1](../deploy/k8s/release.ps1), which tags every release with its
+commit. A release of API and nginx together lost 51 requests before and 0 in
+four releases after. A frozen API is replaced in 38 s; under Compose it never
+was. Measuring memory before choosing limits found a real bug in the uploads.
+
+**Learned:**
+- *Ready, alive, started: three questions.* A failed readiness probe takes a
+  Pod out of the Service; a failed liveness probe restarts it. Asking about
+  the database in the second one would turn one outage into two.
+- *Stopping is a race.* SIGTERM and "this address is gone" are sent at the same
+  moment and arrive at different speeds. Waiting 5 s before the signal is the
+  whole fix.
+- *Memory limits kill, CPU limits slow down.* Memory that is in use cannot be
+  taken back, so the only way to enforce a limit is SIGKILL (exit code 137 =
+  128 + 9). Unlike `std::bad_alloc`, the program is never told.
+- *Measure, then limit.* The API idles at 9 MB, so 128 Mi looked generous. A
+  few videos at once needed five times that.
+- *Clean-up tied to one object misses its copies.* Go deletes an upload's
+  temporary file through the original request; the middleware had passed on a
+  copy. In C++ terms: the destructor ran on the wrong object.
+- *Check what a passing test really covered.* The first run with slow requests
+  lost none, but they had all finished before SIGTERM came. The log showed it.
+
+**Questions / to revisit:**
+- The Break-it questions in PLAN_KUBERNETES K4, answered before running them.
+- With two API Pods, whose memory is the login limiter in? K5.
+
+---
+
 ## 2026-12-21 — K3: the whole shop from one command (decisions #117, #118)
 
 **Worked on:** first the deploy job, which now runs the migration on its own

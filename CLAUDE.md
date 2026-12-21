@@ -70,8 +70,9 @@ docker compose -f deploy/docker-compose.yml up --build
 # storefront at http://localhost:8088. Always pass the context explicitly.
 # Needs deploy/k8s/overlays/local/.env.secret (copy .env.secret.example).
 k3d cluster create --config deploy/k8s/k3d.yaml
-k3d image import mountain-breath-api:local mountain-breath-web:local --cluster mountain-breath   # the node can't see Docker's images; exits 0 even on ERRO
-kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
+powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1        # every release: build, tag with the commit, import, apply, wait
+kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local   # manifests only, same version
+kubectl --context k3d-mountain-breath -n mountain-breath rollout undo deployment/api   # back to the version before
 kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025   # the cluster's mailbox, http://localhost:8025
 k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```

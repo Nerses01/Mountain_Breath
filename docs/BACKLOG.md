@@ -316,7 +316,13 @@ happens, the question gets a session:
       seed data run in the cluster; left: its Break-it answers. **K3
       built** 2026-12-21 (decision #118): one command gives the whole shop,
       and all Playwright tests pass against it; left: its Break-it
-      answers. Next: K4.
+      answers. **K4 built** 2026-12-21 (decisions #119, #120): releases lose
+      no requests, a frozen API is replaced in 38 s; left: its Break-it
+      answers. Next: K5.
+- [ ] **Memory limits in the production Compose file** (P9 there): one leak
+      can still take down Postgres on the laptop. K4 measured the numbers
+      for api, web and postgres; the observability services still need
+      measuring.
 - [x] **A failed migration takes the production API down** (found
       2026-12-18 in K2, older than it): `docker compose up -d` removes the
       old API container before the `migrate` service runs. *Fixed
