@@ -102,11 +102,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # The same command production runs (decision #116).
       - name: Apply migrations
-        run: >
-          go run -tags postgres
-          github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
-          -path backend/migrations -database "$MB_DATABASE_URL" up
+        working-directory: backend
+        run: go run ./cmd/api migrate
 
       - name: Seed catalog
         run: |
@@ -190,11 +189,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # The same command production runs (decision #116).
       - name: Apply migrations
-        run: >
-          go run -tags postgres
-          github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
-          -path backend/migrations -database "$MB_DATABASE_URL" up
+        working-directory: backend
+        run: go run ./cmd/api migrate
 
       - name: Seed catalog
         run: |
@@ -309,14 +307,15 @@ jobs:
           echo "::error::server unreachable over the tailnet after 2+ min — laptop offline, or tailscaled unhealthy on it?"
           exit 1
 
-      # 2. Securely copy the Compose file AND your migrations folder to the server
+      # 2. Securely copy the Compose file and the scripts to the server. The
+      # migrations are not here: they travel inside the api image (#116).
       - name: Copy files to server
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          source: "deploy/docker-compose.prod.yml,deploy/observability,deploy/backup.sh,deploy/restore.sh,deploy/alert.sh,deploy/systemd,backend/migrations"
+          source: "deploy/docker-compose.prod.yml,deploy/observability,deploy/backup.sh,deploy/restore.sh,deploy/alert.sh,deploy/systemd"
           target: ${{ vars.TARGET_DIR }}
           # The laptop is reachable only via Tailscale's DERP relay (double
           # NAT + CGNAT leaves no direct path), and relayed connection setup

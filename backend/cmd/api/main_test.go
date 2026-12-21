@@ -81,3 +81,13 @@ func TestServe_FinishesInFlightRequests(t *testing.T) {
 	defer cancel()
 	assertDrains(t, ctx, cancel)
 }
+
+// An init container whose command is misspelt must fail. Ignoring the word
+// would start a server there, and the Pod would wait for it forever.
+func TestCommand_UnknownVerbIsRefused(t *testing.T) {
+	for _, verb := range []string{"migrat", "--migrate", ""} {
+		if code := command([]string{verb}); code != 2 {
+			t.Errorf("command(%q) = %d, want 2", verb, code)
+		}
+	}
+}

@@ -22,16 +22,14 @@ services:
 
   # One-shot job: applies migrations, exits. The api waits for it to
   # complete successfully — schema is always current before the app starts.
+  # The api image does it itself (decision #116): the SQL files are compiled
+  # into the binary. Same build and tag as `api`, so it is built once.
   migrate:
-    image: migrate/migrate:v4.19.1
-    volumes:
-      - ../backend/migrations:/migrations:ro
-    command:
-      [
-        "-path=/migrations",
-        "-database=postgres://${POSTGRES_USER:-mb}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-mountain_breath}?sslmode=disable",
-        "up",
-      ]
+    build: ../backend
+    image: mountain-breath-api:local
+    environment:
+      MB_DATABASE_URL: postgres://${POSTGRES_USER:-mb}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-mountain_breath}?sslmode=disable
+    command: ["migrate"]
     depends_on:
       postgres:
         condition: service_healthy

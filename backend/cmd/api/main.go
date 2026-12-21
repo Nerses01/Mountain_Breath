@@ -20,6 +20,7 @@ import (
 	"github.com/Nerses01/Mountain_Breath/backend/internal/domain"
 	"github.com/Nerses01/Mountain_Breath/backend/internal/mail"
 	"github.com/Nerses01/Mountain_Breath/backend/internal/store"
+	"github.com/Nerses01/Mountain_Breath/backend/migrations"
 )
 
 // shutdownSignals are the ways this process is asked to stop. Interrupt
@@ -38,23 +39,55 @@ var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 // everybody else (decision #113).
 const shutdownGrace = 10 * time.Second
 
+// main only turns command's result into an exit code. This keeps `defer`
+// working everywhere below — os.Exit skips deferred calls.
 func main() {
-	// `api healthcheck` probes the running server and exits 0/1. It exists
-	// for Docker HEALTHCHECK: the distroless production image has no shell
-	// or curl, but it always has this very binary.
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
-	}
+	os.Exit(command(os.Args[1:]))
+}
 
+// command picks what this binary does. One binary with several verbs,
+// because the distroless production image has no shell and no other tools:
+// whatever the image must be able to do, this file has to do.
+func command(args []string) int {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	// run does the real work; main only translates its error into an exit
-	// code. This keeps `defer` working — os.Exit skips deferred calls.
-	if err := run(logger); err != nil {
-		logger.Error("fatal", "error", err)
-		os.Exit(1)
+	verb := "serve"
+	if len(args) > 0 {
+		verb = args[0]
 	}
+	var err error
+	switch verb {
+	case "serve":
+		err = run(logger)
+	case "migrate":
+		err = runMigrate(logger)
+	case "healthcheck": // for Docker HEALTHCHECK: is the running server well?
+		return healthcheck()
+	default:
+		// Refused, not ignored. A misspelt "migrate" that started a server
+		// instead would leave an init container running forever.
+		fmt.Fprintf(os.Stderr, "unknown command %q: want serve (the default), migrate or healthcheck\n", verb)
+		return 2
+	}
+	if err != nil {
+		logger.Error("fatal", "command", verb, "error", err)
+		return 1
+	}
+	return 0
+}
+
+// runMigrate brings the database up to this binary's schema and exits. It
+// does not wait for a database that is not there yet: it fails, and whoever
+// started it (the kubelet, Compose's depends_on) decides when to try again.
+func runMigrate(logger *slog.Logger) error {
+	_ = godotenv.Load() // dev convenience, as in run
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	return store.Migrate(logger, cfg.DatabaseURL, migrations.FS)
 }
 
 func healthcheck() int {

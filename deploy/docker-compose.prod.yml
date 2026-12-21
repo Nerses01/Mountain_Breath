@@ -81,16 +81,14 @@ services:
     stop_grace_period: 15s
     restart: unless-stopped
 
+  # The api image runs its own migrations (decision #116): the SQL files are
+  # compiled into it, so code and schema arrive in one pull. It accepts a
+  # database newer than itself, which is what a rollback looks like.
   migrate:
-    image: migrate/migrate:v4.19.1
-    volumes:
-      - ../backend/migrations:/migrations:ro
-    command:
-      [
-        "-path=/migrations",
-        "-database=postgres://${POSTGRES_USER:-mb}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-mountain_breath}?sslmode=disable",
-        "up",
-      ]
+    image: ghcr.io/nerses01/mountain-breath-api:latest
+    environment:
+      MB_DATABASE_URL: postgres://${POSTGRES_USER:-mb}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-mountain_breath}?sslmode=disable
+    command: ["migrate"]
     depends_on:
       postgres:
         condition: service_healthy
