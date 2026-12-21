@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/Nerses01/Mountain_Breath/backend/internal/api"
@@ -251,4 +252,51 @@ func TestUploadProductVideo(t *testing.T) {
 			t.Error("orphan file left behind")
 		}
 	})
+}
+
+// A 20 MB video, close to what an admin really sends, must pass through
+// memory in pieces and leave nothing behind. Both went wrong before: Go's
+// default keeps 32 MB of every upload in memory (five videos at once took
+// 640 MB), and the temporary file of a larger one was never deleted.
+func TestUploadProductVideo_SmallInMemoryAndNoLeftovers(t *testing.T) {
+	// Where Go puts the temporary files: TMPDIR on Unix, TMP on Windows.
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
+
+	fake := newFakeStore()
+	fake.products = []domain.Product{{ID: 1, Slug: "tea", Name: "Tea"}}
+	cookie := loginAs(fake, domain.User{ID: 1, Role: domain.RoleAdmin})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// The real middleware chain on purpose: it hands the handler a COPY of
+	// the request, which is why net/http's own clean-up never saw the file.
+	server := api.NewServer(logger, fake, false, t.TempDir(), api.Options{}).Routes()
+
+	const size = 20 << 20
+	video := append([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, make([]byte, size)...)
+	body, contentType := multipartBody(t, "video", "clip.mp4", video)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/products/1/video", body)
+	req.Header.Set("Content-Type", contentType)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+
+	// TotalAlloc only grows, so the garbage collector cannot hide anything.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	server.ServeHTTP(rec, req)
+	runtime.ReadMemStats(&after)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > size/2 {
+		t.Errorf("a %d MB upload allocated %d MB, want well under half its size", size>>20, got>>20)
+	}
+	leftovers, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("%d temporary file(s) left behind, want none", len(leftovers))
+	}
 }
