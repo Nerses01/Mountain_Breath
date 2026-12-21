@@ -199,8 +199,8 @@ the kubectl *context*, which decides which cluster you are talking to.
       `create service nodeport`), deleted it, then wrote the same thing as
       YAML: [namespace.yaml](../deploy/k8s/base/namespace.yaml) and
       [web.yaml](../deploy/k8s/base/web.yaml) (Deployment and Service).
-      Applied with plain `kubectl apply -f`; Kustomize arrives with K3's
-      overlays. `web` is the ideal first Pod because nginx starts without
+      Applied with plain `kubectl apply -f` at first; K2 brought Kustomize.
+      `web` is the ideal first Pod because nginx starts without
       the API on purpose.
 - [ ] ⏳ *Yours:* learn the five commands that answer most questions:
       `get`, `describe`, `logs`, `events`, `explain`.
@@ -242,23 +242,53 @@ class; Secrets (base64 is *encoding*, not encryption); init containers; and
 expects each part to retry until its dependency appears.
 
 **Build**
-- [ ] `api migrate`: a subcommand with the SQL files embedded in the binary
-      (`//go:embed`), like the existing `api healthcheck`. One image then
-      carries the code *and* the schema it needs, which fixes P6 in Compose
-      too.
-- [ ] Postgres StatefulSet with its volume, ConfigMap, and a Secret
-      generated from `.env.secret`.
-- [ ] API Deployment running `api migrate` as an **init container**: the API
-      cannot start before its schema is ready, and a failed migration leaves
-      the old version serving. Several Pods may run it at once, because
-      golang-migrate takes a Postgres lock.
-- [ ] Seed data as a Job, in the local overlay only. The file is mounted,
-      never piped, so the Armenian and Russian text survives.
+- [x] *(2026-12-18, decision #116)* `api migrate`: a subcommand with the SQL
+      files embedded in the binary (`//go:embed`), like the existing `api
+      healthcheck`. One image then carries the code *and* the schema it
+      needs, which fixes P6 in Compose too: both compose files and CI now
+      run the same command.
+- [x] *(2026-12-18)* Postgres StatefulSet with its volume, ConfigMap, and a
+      Secret generated from `.env.secret`:
+      [postgres.yaml](../deploy/k8s/base/postgres.yaml).
+- [x] *(2026-12-18)* API Deployment running `api migrate` as an **init
+      container**: the API cannot start before its schema is ready, and a
+      failed migration leaves the old version serving. Several Pods may run
+      it at once, because golang-migrate takes a Postgres lock.
+      [api.yaml](../deploy/k8s/base/api.yaml).
+- [x] *(2026-12-18)* Seed data as a Job, in the local overlay only. The file
+      is mounted, never piped, so the Armenian and Russian text survives.
+      This brought Kustomize's base and overlay forward from K3:
+      [overlays/local/](../deploy/k8s/overlays/local/).
 
 **Trap, tested:** rolling back to a release that is older than the database
 schema makes the stock `migrate` tool fail (`no migration found for version
 27`), and an init container that fails blocks the rollback. So `api migrate`
 must treat "the database is newer than I am" as success. It gets a test.
+*(2026-12-18: that rule was half of it. The usual reason to roll back is a
+migration that **failed**, which leaves the database newer* and *marked dirty.
+The old release must start there too, or the first Pod restart after the
+rollback takes the shop down. Safe because each file runs as one transaction,
+so a failed one leaves only its mark.)*
+
+**Seen on the way** (2026-12-18)
+- From an empty machine to a seeded shop in **133 s**: Postgres running at
+  83 s (a 100 MB download), the API at 125 s. The 42 s between are the
+  kubelet's growing pause between retries, the price of no `depends_on`.
+- Deleting `postgres-0`: the catalogue failed for about **5 s**, and the API
+  reconnected without a restart. New Pod, new address, same claim.
+- A release with a broken migration, deployed on purpose: the catalogue
+  answered 200 throughout, and `rollout undo` worked. Compose does worse:
+  `up -d` removes the old API container *before* it runs the migration, so a
+  failed one leaves no API at all (tried with a throwaway project).
+- `k3d image import` **exits 0 when it fails.** One multi-platform image in
+  the list (`postgres:17-alpine`) makes containerd reject the whole archive.
+  Read the output for `ERRO`.
+- The password is not in the database address. pgx takes it from
+  `PGPASSWORD`, as `psql` does, so the address can live in a ConfigMap.
+- Every `apply` calls the StatefulSet `configured`, although nothing
+  changes. Plain `apply` trips over fields the server fills into the claim
+  template; `kubectl diff` asks the server and shows nothing. Believe
+  `diff`.
 
 **Break it**
 - Delete `postgres-0`. Then delete the *volume claim*. Only one of these is
@@ -268,17 +298,22 @@ must treat "the database is newer than I am" as success. It gets a test.
 
 **Done when** the catalogue answers through `kubectl port-forward` with
 Armenian names intact, and still does after `postgres-0` is deleted.
+- ✅ *(2026-12-18)* Every Armenian and Russian name equals the one in
+  `seed.sql`, before and after deleting the Pod.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K3 — The whole shop from one command
 
-**Concepts.** Base and overlay; generated ConfigMaps whose *name contains a
-hash of the content*, so a changed config forces new Pods; cluster DNS; file
-ownership on volumes (`fsGroup`).
+**Concepts.** Base and overlay (begun in K2); generated ConfigMaps whose *name
+contains a hash of the content*, so a changed config forces new Pods; cluster
+DNS; file ownership on volumes (`fsGroup`).
 
 **Build**
 - [ ] Turn `nginx.conf` into a template with two variables: the DNS server
       and the API's host name. One file then serves Compose and Kubernetes.
 - [ ] Volume for `/uploads`, writable by the API's user (uid 65532).
+- [ ] Move `web`'s NodePort from the base to the local overlay: a fixed port
+      on the node is a fact about this laptop, not about the shop.
 - [ ] Mailpit in the local overlay, so mail can be seen.
 - [ ] Let Playwright target a running site: `E2E_BASE_URL` set → do not
       start the dev servers.

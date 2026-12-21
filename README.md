@@ -189,7 +189,7 @@ in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Layer | Choice |
 |---|---|
 | Backend | Go 1.26 · [chi](https://github.com/go-chi/chi) · [pgx](https://github.com/jackc/pgx) · [golang-migrate](https://github.com/golang-migrate/migrate) · `log/slog` · `net/smtp` driven by hand |
-| Database | PostgreSQL 17 — generated columns, GIN + `pg_trgm`, partial unique indexes, `CHECK`-enforced invariants, 27 migrations with tested down paths |
+| Database | PostgreSQL 17 — generated columns, GIN + `pg_trgm`, partial unique indexes, `CHECK`-enforced invariants, 28 migrations with tested down paths |
 | Frontend | React 19 · TypeScript 6 · Vite 8 · Tailwind CSS v4 · TanStack Query · React Router · i18next · `marked` |
 | Testing | `go test` + [testcontainers](https://golang.testcontainers.org/) · Vitest · Playwright · axe · Lighthouse CI · k6 |
 | Delivery | Docker multi-stage builds (distroless, non-root Go image) · Docker Compose · GitHub Actions · GHCR · Tailscale |

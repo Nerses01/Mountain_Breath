@@ -273,6 +273,34 @@ From then on: **merge to master → CI green → images published → the
 runner joins the tailnet → the laptop pulls and restarts.** Verify with
 a tiny change and `gh run watch`.
 
+### When a migration fails
+
+The api image carries its own migrations (decision #116), and the
+`migrate` service applies them before the API starts. If one fails, the
+deploy job stops with `service "migrate" didn't complete successfully` and
+**the shop has no API**: Compose has already removed the old container. The
+data is intact, because each migration applies whole or not at all; only a
+"dirty" mark is left. 🖥️ Read the reason first:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml logs migrate
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c \
+  "select version, dirty from schema_migrations"
+```
+
+- **Fastest:** revert the merge on `master`. The older release starts on the
+  marked database and only logs a warning.
+- **Then, before deploying the corrected migration**, clear the mark by hand.
+  With 29 as the one that failed, go back to 28:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c \
+  "update schema_migrations set version = 28, dirty = false"
+```
+
+A release from before #116 expects the SQL files in a folder on the server, so
+going back that far needs the compose file of that commit as well.
+
 ## 10. Backups
 
 [DEPLOYMENT.md](DEPLOYMENT.md) step 7 applies unchanged — the systemd

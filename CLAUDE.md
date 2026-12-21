@@ -68,9 +68,10 @@ docker compose -f deploy/docker-compose.yml up --build
 
 # Kubernetes learning track (docs/PLAN_KUBERNETES.md): local k3d cluster,
 # storefront at http://localhost:8088. Always pass the context explicitly.
+# Needs deploy/k8s/overlays/local/.env.secret (copy .env.secret.example).
 k3d cluster create --config deploy/k8s/k3d.yaml
-k3d image import mountain-breath-web:local --cluster mountain-breath   # the node can't see Docker's images
-kubectl --context k3d-mountain-breath apply -f deploy/k8s/base/
+k3d image import mountain-breath-api:local mountain-breath-web:local --cluster mountain-breath   # the node can't see Docker's images; exits 0 even on ERRO
+kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
 k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```
 
@@ -112,7 +113,8 @@ cd frontend; npm run build                     # tsc -b (typecheck) + vite build
 ```powershell
 cd backend
 migrate create -ext sql -dir migrations -seq add_something          # writes NNNNNN_*.up.sql + .down.sql
-migrate -path migrations -database "$env:MB_DATABASE_URL" up        # forward-slash/relative paths on Windows
+go run ./cmd/api migrate                                            # apply all, with backend/.env; what Compose, CI and Kubernetes run (#116)
+migrate -path migrations -database "$env:MB_DATABASE_URL" up        # the same through the CLI; forward-slash/relative paths on Windows
 migrate -path migrations -database "$env:MB_DATABASE_URL" down 1
 
 # seed the dev database, then promote yourself to admin (register through the UI first)
@@ -130,8 +132,10 @@ transfers raw bytes and has no encoding step to get wrong. (The `migrate` CLI
 reads its files directly and was never affected.)
 
 Every `up` migration needs a working `down` — the up→down→up cycle is expected
-to be tested. The compose stacks apply migrations with a one-shot
-`migrate/migrate` job that the API waits on.
+to be tested. The SQL files are compiled into the API binary, and `api migrate`
+applies them before the API starts: a one-shot service in Compose, an init
+container in Kubernetes. A rollback leaves the old code on the newer schema, so
+drop a column one release after the code stops reading it (PLAN_KUBERNETES K4).
 
 Load test: `k6 run load/catalog-test.js` (SLO thresholds are in the script).
 

@@ -17,6 +17,42 @@ Template for an entry:
 
 ---
 
+## 2026-12-18 — K2: Postgres, migrations and secrets in the cluster (decision #116)
+
+**Worked on:** the catalogue now answers from inside the cluster. Postgres is a
+StatefulSet with a 1 GiB volume, the API migrates the database in an init
+container before it starts, and a local-only Job loads the seed data. The SQL
+files moved into the api binary (`api migrate`), which Compose and CI now use
+too. From an empty machine to a seeded shop: 133 s.
+
+**Learned:**
+- *A StatefulSet keeps a name and its claim, not a Pod.* Deleting `postgres-0`
+  gave a new Pod with a new address, the same name and the same volume. The
+  catalogue failed for about 5 s and the API never restarted: its connection
+  pool reconnected.
+- *Nothing waits for anything.* There is no `depends_on`. The API's init
+  container fails until Postgres answers, and the kubelet retries with growing
+  pauses. A few `CrashLoopBackOff`s at first start are the design. The price
+  was 42 s of waiting in the 133.
+- *`//go:embed` makes the schema part of the program*, like C++23's
+  `#embed`. One image holds the code and the schema it needs, so a deploy
+  cannot pair the wrong two.
+- *A rollback must survive a newer database, and a dirty one.* The usual
+  reason to roll back is a migration that failed. The stock tool refuses both
+  cases, and would have blocked the rollback itself.
+- *A Secret is encoded, not encrypted.* `base64 -d` prints the password.
+  What protects it is who may read it, and that it is not in Git.
+- *Kustomize is a base class with overrides.* The base describes the shop; the
+  overlay adds what only this machine has: the password file and the seed Job.
+- *A mistake to remember:* `k3d image import` exits 0 when it fails, and my
+  script had hidden its output. A tool's exit code is a claim, not a proof.
+
+**Questions / to revisit:**
+- The Break-it questions in PLAN_KUBERNETES K2, answered before running them.
+- Postgres runs as root in its Pod until it drops to its own user: K8.
+
+---
+
 ## 2026-12-18 — K1: a cluster, and one Pod (decision #115)
 
 **Worked on:** k3d v5.9.0 installed; [deploy/k8s/k3d.yaml](../deploy/k8s/k3d.yaml)
