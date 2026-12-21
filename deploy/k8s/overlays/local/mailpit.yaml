@@ -30,6 +30,9 @@ spec:
               containerPort: 1025
             - name: http
               containerPort: 8025
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 64Mi }
 ---
 apiVersion: v1
 kind: Service

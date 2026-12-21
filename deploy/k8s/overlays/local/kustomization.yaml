@@ -1,5 +1,5 @@
 # The learning cluster on this PC: the base, plus what only it needs
-# (PLAN_KUBERNETES K2 and K3).
+# (PLAN_KUBERNETES K2 to K4).
 #
 #   cp deploy/k8s/overlays/local/.env.secret.example deploy/k8s/overlays/local/.env.secret   # then edit it
 #   kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
@@ -14,6 +14,11 @@ resources:
   - ../../../../backend/seed
   - seed.yaml
   - mailpit.yaml
+
+# Which version runs: a generated, git-ignored folder that names one image
+# tag. deploy/k8s/release.ps1 writes it. Without it, apply stops here.
+components:
+  - release
 
 # Added to the base's settings, not instead of them: "merge" is an override
 # that calls the base version first.

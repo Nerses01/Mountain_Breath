@@ -1,6 +1,5 @@
 # The database: one Pod with an identity, and a disk that outlives it
-# (PLAN_KUBERNETES K2). Not here yet, on purpose: probes, and resource
-# requests and limits (both K4).
+# (PLAN_KUBERNETES K2 and K4).
 
 # Settings that are not secret. The password comes from the Secret
 # `postgres`, which an overlay generates.
@@ -87,6 +86,23 @@ spec:
             # database in a folder that is not empty.
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          # The request is high for what it uses, on purpose. When the whole
+          # machine runs out of memory, the kernel first kills what is
+          # furthest above its request, and that must not be the database.
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          # Over TCP, because while the image creates a new database it runs
+          # a temporary server that answers on the local socket only.
+          #
+          # No livenessProbe, on purpose. After a crash Postgres replays its
+          # log and says "not yet" for as long as that takes. A probe would
+          # kill it in the middle, and it would start over.
+          readinessProbe:
+            exec:
+              command: [pg_isready, --host=127.0.0.1, --username=mb, --dbname=mountain_breath]
+            periodSeconds: 5
+            timeoutSeconds: 3
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

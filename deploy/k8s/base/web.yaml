@@ -1,10 +1,9 @@
 # The storefront: nginx serving the built React app and proxying /api
-# (frontend/Dockerfile, frontend/nginx.conf.template). PLAN_KUBERNETES K1
-# and K3. It starts without the API, because nginx looks the API's name up
+# (frontend/Dockerfile, frontend/nginx.conf.template). PLAN_KUBERNETES K1,
+# K3 and K4. It starts without the API, because nginx looks the API's name up
 # per request, not at startup.
 #
-# Not here yet, on purpose: probes, and resource requests and limits (both
-# K4), running as a non-root user (K8).
+# Not here yet, on purpose: running as a non-root user (K8).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,6 +14,10 @@ metadata:
     app.kubernetes.io/part-of: mountain-breath
 spec:
   replicas: 1
+  strategy: # see api.yaml
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   # Which Pods this Deployment owns: a label QUERY, not a list. It must match
   # the template's labels below, and it cannot be changed after creation
   # (delete and re-create instead), so it names only what never changes.
@@ -31,12 +34,15 @@ spec:
     spec:
       containers:
         - name: web
-          # Built on this machine and copied into the node with
-          # `k3d image import`; no registry has it. A tag other than
-          # :latest makes the default pull policy IfNotPresent, written out
-          # here because with :latest it would be Always, and the node
-          # would ask Docker Hub for an image that is not there.
-          image: mountain-breath-web:local
+          # No tag here: which version runs is the overlay's business, and
+          # it is always a commit, never :latest (deploy/k8s/release.ps1). A
+          # tag that moves would make "the version before" unfindable, and
+          # Kubernetes would not even notice a release: same name, nothing
+          # to do.
+          #
+          # IfNotPresent, because the image is copied into the node with
+          # `k3d image import` and no registry has it.
+          image: mountain-breath-web
           imagePullPolicy: IfNotPresent
           # Filled into nginx.conf.template when the container starts. The
           # full name, <service>.<namespace>.svc.cluster.local, because
@@ -48,6 +54,23 @@ spec:
           ports:
             - name: http
               containerPort: 80
+          resources: # see api.yaml
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          # Both ask for the storefront's own page and nothing behind it. A
+          # check that went through to the API would take the shop's pages
+          # down together with it.
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 10
+          # After the pause nginx gets SIGQUIT, its "finish, then exit":
+          # the image asks for that signal. SIGTERM would cut requests off.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
 ---
 # A stable name and address in front of whichever web Pods exist right now.
 # Pods come and go with new IPs; the Service's selector is re-evaluated as

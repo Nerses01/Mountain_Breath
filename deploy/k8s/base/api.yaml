@@ -1,8 +1,7 @@
-# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2 and K3. Its settings
+# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2 to K4. Its settings
 # are generated in kustomization.yaml.
 #
-# Not here yet, on purpose: probes, resource requests and limits (K4); a
-# second replica (K5).
+# Not here yet, on purpose: a second replica (K5).
 
 # The disk for uploaded photos and videos. Without it, /uploads would be a
 # folder in the container, and every photo would die with its Pod.
@@ -34,6 +33,12 @@ metadata:
     app.kubernetes.io/part-of: mountain-breath
 spec:
   replicas: 1
+  # A release: start one new Pod, wait until it is ready, only then stop an
+  # old one. If the new one never gets ready, the old one is never stopped.
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: api
@@ -49,6 +54,9 @@ spec:
       # image's own /uploads folder did that job (backend/Dockerfile).
       securityContext:
         fsGroup: 65532
+      # From "please stop" to SIGKILL. It must hold the preStop sleep (5 s)
+      # and then shutdownGrace in cmd/api/main.go (10 s).
+      terminationGracePeriodSeconds: 30
       # Runs to the end before the container below starts, every time a Pod
       # is created. There is no depends_on: until Postgres answers, this
       # fails and the kubelet runs it again, pausing longer each time
@@ -59,9 +67,21 @@ spec:
       # one keeps serving.
       initContainers:
         - name: migrate
-          image: mountain-breath-api:local
+          image: mountain-breath-api # the tag comes from the overlay
           imagePullPolicy: IfNotPresent
           args: [migrate] # args follow the image's ENTRYPOINT: /api migrate
+          # Requests are what the scheduler sets aside; limits are what the
+          # kernel enforces. A process whose own memory goes over the limit
+          # is killed (OOMKilled); file cache counts too, but the kernel
+          # takes that back first. Measured under load with five 49 MB
+          # videos arriving at once: 26 MB of its own (9 MB idle).
+          #
+          # No CPU limit, on purpose. Too little CPU only makes a process
+          # slow, so sharing by request is enough; a limit would slow it
+          # down even while the machine has nothing else to do.
+          resources: &api-resources
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 128Mi }
           envFrom: &api-config
             - configMapRef:
                 name: api
@@ -73,11 +93,41 @@ spec:
                   key: POSTGRES_PASSWORD
       containers:
         - name: api
-          image: mountain-breath-api:local
+          image: mountain-breath-api
           imagePullPolicy: IfNotPresent # see web.yaml
           ports:
             - name: http
               containerPort: 8080
+          resources: *api-resources
+          # "Can it serve right now?" No: the Service stops sending requests
+          # here, and a release waits. /readyz asks Postgres, with a limit of
+          # 1 s of its own. Three failures, because a few slow queries that
+          # use up the connection pool look the same as a dead database.
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # "Is it stuck for good?" Yes: the container is restarted. So it
+          # must never ask about Postgres: restarting the API does not repair
+          # a database, and would add a second outage to the first.
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+            # A frozen process cannot finish anything: do not wait 30 s.
+            terminationGracePeriodSeconds: 5
+          # No startupProbe: that one is for programs that start slowly. This
+          # one answers within a second, and the slow part, migrating, is
+          # over before it starts.
+          lifecycle:
+            # Stopping a Pod starts two things at the same moment: SIGTERM to
+            # the process, and the news to every node that this address is
+            # gone. Without the pause the process can close its door while
+            # requests are still being sent to it.
+            preStop:
+              sleep: { seconds: 5 }
           # YAML's own alias: the same lists as above, not a copy to keep
           # in step. Plain YAML, resolved before Kubernetes sees it.
           envFrom: *api-config

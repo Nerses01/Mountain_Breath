@@ -22,25 +22,19 @@ spec:
     spec:
       restartPolicy: OnFailure # retry in the same Pod; a Job may not use Always
       # The tables must exist first, and nothing orders this Job after the
-      # API. So it makes sure by itself. Two Pods may migrate at once: one
-      # holds the lock in Postgres, the other waits and finds nothing to do.
+      # API, so it waits. An API that is ready has migrated the database, and
+      # its Service leads nowhere before that.
+      #
+      # Nothing in this Job may change from release to release, because a
+      # Job's Pod template can never change: no api image (its tag moves) and
+      # no api ConfigMap (its name does). The next `apply` would fail here.
       initContainers:
-        - name: migrate
-          image: mountain-breath-api:local
-          imagePullPolicy: IfNotPresent
-          args: [migrate]
-          # Written out, not taken from the api's ConfigMap: that name
-          # changes with its content, and a Job's Pod template can never
-          # change. The next edited setting would make `apply` fail here.
-          env:
-            - name: MB_DATABASE_URL
-              value: postgres://mb@postgres:5432/mountain_breath?sslmode=disable
-            - &password
-              name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: postgres
-                  key: POSTGRES_PASSWORD
+        - name: wait-for-api
+          image: postgres:17-alpine
+          command:
+            - sh
+            - -c
+            - until wget -q -T 2 -O /dev/null http://api:8080/readyz; do sleep 1; done
       containers:
         - name: seed
           image: postgres:17-alpine # for its psql
@@ -58,7 +52,11 @@ spec:
             - --quiet
             - --file=/seed/seed.sql
           env:
-            - *password
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
           volumeMounts:
             - name: seed
               mountPath: /seed
