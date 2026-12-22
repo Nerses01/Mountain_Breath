@@ -62,12 +62,14 @@ func command(args []string) int {
 		err = run(logger)
 	case "migrate":
 		err = runMigrate(logger)
+	case "cleanup":
+		err = runCleanup(logger)
 	case "healthcheck": // for Docker HEALTHCHECK: is the running server well?
 		return healthcheck()
 	default:
 		// Refused, not ignored. A misspelt "migrate" that started a server
 		// instead would leave an init container running forever.
-		fmt.Fprintf(os.Stderr, "unknown command %q: want serve (the default), migrate or healthcheck\n", verb)
+		fmt.Fprintf(os.Stderr, "unknown command %q: want serve (the default), migrate, cleanup or healthcheck\n", verb)
 		return 2
 	}
 	if err != nil {
@@ -88,6 +90,53 @@ func runMigrate(logger *slog.Logger) error {
 		return err
 	}
 	return store.Migrate(logger, cfg.DatabaseURL, migrations.FS)
+}
+
+// cleanupTimeout bounds one run. Two DELETEs take milliseconds; a run still
+// going after this is stuck on a lock, and the next scheduled run is a
+// better try than this one waiting forever.
+const cleanupTimeout = 2 * time.Minute
+
+// runCleanup deletes what no request can use again, says how much, and
+// exits (PLAN_KUBERNETES K6). Started on a schedule from outside: by a
+// CronJob in the cluster, by deploy/systemd/mb-cleanup.timer on the laptop.
+//
+// Not a ticker inside the server, which is what PLAN_PAYMENTS had planned:
+// with two to four API Pods it would run two to four times, and it would
+// stop whenever the API stops. Scheduled from outside, it runs once per
+// schedule however many servers there are.
+func runCleanup(logger *slog.Logger) error {
+	_ = godotenv.Load() // dev convenience, as in run
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	// Stopped like the server: SIGTERM (Kubernetes, systemd, Docker) cancels
+	// the context, and the statement running at that moment is cancelled.
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	poolCfg.MaxConns = 1 // one statement at a time: one connection is all it uses
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	c, err := store.New(pool).DeleteExpired(ctx)
+	if err != nil {
+		return err
+	}
+	logger.Info("cleanup done", "expired_sessions", c.Sessions, "spent_reset_tokens", c.ResetTokens)
+	return nil
 }
 
 func healthcheck() int {

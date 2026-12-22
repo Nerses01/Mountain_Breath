@@ -1,0 +1,16 @@
+# Fires mb-cleanup.service every day at 04:00, after the 03:30 backup.
+#   systemctl list-timers mb-cleanup.timer      # NEXT and LAST run
+#   journalctl -u mb-cleanup --since yesterday  # "cleanup done expired_sessions=…"
+[Unit]
+Description=Daily Mountain Breath cleanup at 04:00
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+# A run missed while the laptop was off happens at the next start
+# (mb-backup.timer explains why that matters on a laptop). Running late, or
+# twice, is harmless: the command deletes only what nothing can use.
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
