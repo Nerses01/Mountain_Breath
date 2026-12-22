@@ -1,14 +1,15 @@
-# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2 to K4. Its settings
-# are generated in kustomization.yaml.
-#
-# Not here yet, on purpose: a second replica (K5).
+# The Go API (backend/Dockerfile). PLAN_KUBERNETES K2 to K5. Its settings
+# are generated in kustomization.yaml. Two to four Pods (the autoscaler at
+# the end), which behave as one because they keep nothing of their own: the
+# login limiter's counts moved to Postgres in K5 (decision #122).
 
 # The disk for uploaded photos and videos. Without it, /uploads would be a
 # folder in the container, and every photo would die with its Pod.
 #
 # ReadWriteOnce: one NODE at a time may mount it, which is not the same as
-# one Pod. During a rollout the old and the new Pod share it, because both
-# run on this one node. Two replicas on two nodes could not: K5 meets that.
+# one Pod. Every API Pod mounts it, so every API Pod runs on the node that
+# holds this disk, however many nodes there are. A second node gives the
+# API nowhere new to go: K5's "Break it" is about exactly that.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -32,7 +33,11 @@ metadata:
     app.kubernetes.io/name: api
     app.kubernetes.io/part-of: mountain-breath
 spec:
-  replicas: 1
+  # No replicas: the autoscaler below owns that number. Written here too, it
+  # would be set back to it by every `kubectl apply`, and the two would take
+  # turns. (Removing the line once leaves the Deployment at 1 for a moment,
+  # until the autoscaler raises it to its minimum.)
+  #
   # A release: start one new Pod, wait until it is ready, only then stop an
   # old one. If the new one never gets ready, the old one is never stopped.
   strategy:
@@ -157,3 +162,60 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+---
+# How many API Pods: 2 to 4, by CPU. Every 15 s the autoscaler reads each
+# Pod's CPU from metrics-server (k3s ships it) as a share of its request
+# (100m above). Above 70 % on average it adds Pods; below, it removes them.
+# Two at the least, so one can stop (a release, a node being emptied) while
+# the other serves.
+#
+# It adds Pods within seconds, and removes them only after five minutes of
+# less demand (the default stabilization window), so one quiet minute does
+# not take away a Pod that is needed again the next.
+#
+# The connection sum (PLAN_KUBERNETES K5). Each Pod opens up to
+# MB_DB_MAX_CONNS = 10 connections. At the most: 4 Pods + 1 more during a
+# release (maxSurge) = 50, plus one from each migrate init container while
+# it runs, the seed Job and a person with psql. Postgres allows 100, 3 of
+# them kept for superusers. Raise maxReplicas or MB_DB_MAX_CONNS, and redo
+# this sum first.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+# At most one API Pod may be sent away at a time, whatever the count. This
+# binds voluntary evictions only: `kubectl drain`, a cluster upgrade. A node
+# that dies asks nobody, and a release follows the Deployment's own
+# maxUnavailable above.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api

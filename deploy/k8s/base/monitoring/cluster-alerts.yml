@@ -1,0 +1,74 @@
+# Alerts only a cluster can raise (PLAN_KUBERNETES K7). Their facts come
+# from kube-state-metrics, which reads them from the Kubernetes API: a
+# container cannot report its own restart, and a failed Job is a fact about
+# the cluster, not about any process. The shop's own alerts, which work in
+# Compose too, are in deploy/observability/alerts.yml.
+groups:
+  - name: mountain-breath-cluster
+    rules:
+      - alert: PodRestarting
+        # A container that exits, or fails its liveness probe, is started
+        # again in the same Pod, and that Pod's counter goes up. A release
+        # does not count: it replaces Pods, and new Pods start at 0.
+        expr: increase(kube_pod_container_status_restarts_total{namespace="mountain-breath"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.pod }} restarted"
+          description: "Its container {{ $labels.container }} restarted in the last 15 minutes. What Kubernetes saw: kubectl -n mountain-breath describe pod {{ $labels.pod }} (Last State)."
+
+      - alert: BackupFailed
+        # The newest scheduled run started after the newest success, and no
+        # run is going on: that run ended without succeeding. Any later
+        # success resolves it, a run started by hand included (its Job
+        # belongs to the CronJob too). A run started by hand that fails does
+        # not fire: whoever started it is watching. The name and severity
+        # are production's (deploy/backup.sh).
+        expr: |
+          (
+            kube_cronjob_status_last_schedule_time{cronjob="backup"}
+              > on (namespace, cronjob)
+            (
+                 kube_cronjob_status_last_successful_time{cronjob="backup"}
+              # Never succeeded at all: then since it was created.
+              or on (namespace, cronjob) kube_cronjob_created{cronjob="backup"}
+            )
+          )
+          unless on (namespace, cronjob) (kube_cronjob_status_active{cronjob="backup"} > 0)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The last database backup failed"
+          description: "The backup CronJob's last scheduled run did not succeed. Its logs: kubectl -n mountain-breath logs job/<the newest backup-…> --all-containers."
+
+      - alert: ScheduledJobFailed
+        # The same question for every other CronJob (today: cleanup).
+        expr: |
+          (
+            kube_cronjob_status_last_schedule_time{cronjob!="backup"}
+              > on (namespace, cronjob)
+            (
+                 kube_cronjob_status_last_successful_time{cronjob!="backup"}
+              or on (namespace, cronjob) kube_cronjob_created{cronjob!="backup"}
+            )
+          )
+          unless on (namespace, cronjob) (kube_cronjob_status_active{cronjob!="backup"} > 0)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scheduled job {{ $labels.cronjob }} failed"
+          description: "The last scheduled run of {{ $labels.cronjob }} did not succeed. kubectl -n mountain-breath get jobs shows which."
+
+      - alert: KubeStateMetricsDown
+        # absent(), for the reason given at APIDown (alerts.yml): when the
+        # only target is gone, `up == 0` has nothing to be 0. Without this
+        # rule, the two above would be silent with no one noticing.
+        expr: absent(up{job="kube-state-metrics"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Nothing is watching the cluster"
+          description: "kube-state-metrics has not answered for 5 minutes, so PodRestarting, BackupFailed and ScheduledJobFailed cannot fire. deploy/k8s/release.ps1 installs it."

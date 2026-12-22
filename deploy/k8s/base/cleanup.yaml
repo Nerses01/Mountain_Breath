@@ -1,0 +1,67 @@
+# `api cleanup` once a day: deletes expired sessions and spent reset tokens
+# (PLAN_KUBERNETES K6, P10). On the laptop, deploy/systemd/mb-cleanup.timer
+# does the same at the same hour.
+#
+# A CronJob makes a Job on a schedule; the Job makes a Pod and sees it
+# through to exit 0. A Job's Pod template cannot be changed once the Job
+# exists (the seed Job's trouble in K3 and K4). A CronJob's can: only the
+# next Job it makes uses the new template, so a release that changes the
+# image tag here is an ordinary edit.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cleanup
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: cleanup
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  # Minute, hour, day of month, month, day of week: 04:00 every day, after
+  # the 03:30 backup (backup.yaml).
+  schedule: "0 4 * * *"
+  # Without this the schedule is read in the controller's own zone, UTC in
+  # k3s: 04:00 would be 08:00 in Yerevan.
+  timeZone: Asia/Yerevan
+  # A run still going when the next one is due: skip the new one. (Allow,
+  # the default, would start a second; Replace would stop the first.)
+  concurrencyPolicy: Forbid
+  # A cluster that was stopped at 04:00 runs the missed one when it starts,
+  # if that is within 6 h: what Persistent=true does for a systemd timer.
+  startingDeadlineSeconds: 21600
+  # Finished Jobs kept for `kubectl get jobs` and their logs. Older ones
+  # are deleted with their Pods.
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A failed Pod is replaced at most twice, then the Job counts as failed.
+      backoffLimit: 2
+      # And the whole Job gets 5 minutes. The command itself gives up after
+      # 2 (cleanupTimeout in cmd/api/main.go).
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: cleanup
+            app.kubernetes.io/part-of: mountain-breath
+        spec:
+          # Never: a failed run gets a new Pod (counted by backoffLimit), not
+          # a restart in the same one, so each try leaves its own log.
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: mountain-breath-api # the tag comes from the overlay
+              imagePullPolicy: IfNotPresent
+              args: [cleanup]
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 64Mi }
+              envFrom:
+                - configMapRef:
+                    name: api
+              env:
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres
+                      key: POSTGRES_PASSWORD

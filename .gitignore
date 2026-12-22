@@ -27,6 +27,7 @@ playwright-report/
 .env.*
 !.env.example
 !.env.secret.example
+!.env.telegram.example
 *.token
 deploy/backup.env
 

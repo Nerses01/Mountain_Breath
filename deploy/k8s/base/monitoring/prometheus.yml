@@ -1,0 +1,79 @@
+# Prometheus in the cluster (PLAN_KUBERNETES K7). Compose's version,
+# deploy/observability/prometheus.yml, names one address: api:8080. Here
+# every Pod has an address of its own, and a new one after every release.
+# So Prometheus does not get a list; it asks the Kubernetes API which Pods
+# exist, keeps asking, and scrapes the ones the rules below keep.
+global:
+  scrape_interval: 10s
+  evaluation_interval: 15s # how often alert rules are checked
+  # Added to every alert this Prometheus sends, and shown in the Telegram
+  # message: an alert from the lab is never mistaken for the shop's. (The
+  # lab is the only cluster. A second one would need its own value: K10.)
+  external_labels:
+    env: lab
+
+rule_files:
+  - /etc/prometheus/alerts.yml # the shop's, shared with Compose (deploy/observability)
+  - /etc/prometheus/cluster-alerts.yml # the cluster's, from kube-state-metrics (this folder)
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"] # the Service: one name, whichever Pod is behind it
+
+scrape_configs:
+  # The same job name as in Compose, so the rules and the dashboard work in
+  # both places unchanged.
+  - job_name: mountain-breath-api
+    # Every Pod in this namespace, as the API server describes it: one
+    # candidate target per container port, each with labels named
+    # __meta_kubernetes_pod_* (the Pod's name, phase, labels, the port's
+    # name). Labels that start with __ exist only for the rules below and
+    # are dropped before anything is stored.
+    kubernetes_sd_configs:
+      - role: pod
+        # This namespace only. That is why a Role in it is enough
+        # (prometheus.yaml), and not a ClusterRole.
+        namespaces:
+          names: [mountain-breath]
+    # Relabeling: rules applied in order to each candidate, before the
+    # scrape. "keep" drops every candidate that does not match.
+    relabel_configs:
+      # The API's Pods, on the port named http. Not Postgres, web or the
+      # API's init container. The two labels are joined with ";" and the
+      # regex must match the whole string.
+      - source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_name
+          - __meta_kubernetes_pod_container_port_name
+        regex: api;http
+        action: keep
+      # Running Pods only. A Pod still migrating already has an address,
+      # but nothing listens on it yet.
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      # Which one it is. By default `instance` is the address (10.42.1.7:8080),
+      # which says nothing and is reused by the next Pod; the Pod's name
+      # instead. In Compose it stays api:8080.
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance
+
+  # kube-state-metrics (Helm, deploy/k8s/kube-state-metrics.values.yaml): the
+  # cluster's own facts, such as restarts and Job results. Port http has
+  # those; port metrics is about kube-state-metrics itself.
+  - job_name: kube-state-metrics
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [mountain-breath]
+    relabel_configs:
+      - source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_name
+          - __meta_kubernetes_pod_container_port_name
+        regex: kube-state-metrics;http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance

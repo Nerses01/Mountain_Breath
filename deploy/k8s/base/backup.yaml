@@ -1,0 +1,127 @@
+# The nightly backup (PLAN_KUBERNETES K6): the database and the uploads onto
+# a disk of their own, then a restore drill of what was just written. The
+# scripts are backup/backup.sh and backup/drill.sh, turned into a ConfigMap
+# in kustomization.yaml. On the laptop, deploy/backup.sh does the first
+# half every night, and deploy/restore.sh --drill the second by hand.
+#
+# Not here, on purpose: a copy off this machine. deploy/backup.sh sends one
+# to Cloudflare R2; whether the cluster does is K10's question. And nothing
+# tells anyone when a backup fails until K7.
+
+# Where the backups go. ReadWriteOnce, like the uploads disk, and the
+# backup's Pod mounts both: so this disk is made on, and stays on, the node
+# that holds the uploads.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backups
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: backup
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: backup
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  # 03:30 in Yerevan, as on the laptop (deploy/systemd/mb-backup.timer).
+  # The rest is cleanup.yaml's, which explains each line.
+  schedule: "30 3 * * *"
+  timeZone: Asia/Yerevan
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 21600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # One retry. A second failure in a row is not bad luck.
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: backup
+            app.kubernetes.io/part-of: mountain-breath
+        spec:
+          restartPolicy: Never
+          # The same user and group as the API (api.yaml), which owns the
+          # uploads. With a group of its own, the kubelet would hand the
+          # uploads disk to that group at every run, and back at every API
+          # start.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+          # Init containers run one after another, each to the end, before
+          # the containers start. So the drill runs only after a backup that
+          # succeeded, and a failed drill fails the Job: the backup is not
+          # proven.
+          initContainers:
+            - name: backup
+              # pg_dump must not be older than the server: the same image.
+              image: postgres:17-alpine
+              command: [sh, /scripts/backup.sh]
+              # Where Postgres is and who to be. libpq reads the PG*
+              # variables, so the scripts name neither. User and database
+              # come from Postgres's own ConfigMap, not from a copy here.
+              env: &pg-env
+                - name: PGHOST
+                  value: postgres
+                - name: PGUSER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres
+                      key: POSTGRES_USER
+                - name: PGDATABASE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: postgres
+                      key: POSTGRES_DB
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres
+                      key: POSTGRES_PASSWORD
+                - name: MB_BACKUP_KEEP
+                  value: "14"
+              resources: &backup-resources
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 256Mi }
+              volumeMounts: &backup-mounts
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+                - name: uploads
+                  mountPath: /uploads
+                  readOnly: true
+          containers:
+            - name: drill
+              image: postgres:17-alpine
+              command: [sh, /scripts/drill.sh]
+              env: *pg-env
+              resources: *backup-resources
+              volumeMounts: *backup-mounts
+          volumes:
+            - name: scripts
+              configMap:
+                name: backup-scripts
+            - name: backups
+              persistentVolumeClaim:
+                claimName: backups
+            - name: uploads
+              persistentVolumeClaim:
+                claimName: uploads
+                readOnly: true

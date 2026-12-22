@@ -1,0 +1,26 @@
+# Alertmanager in the cluster (PLAN_KUBERNETES K7). The same route as
+# production's (rendered in deploy/docker-compose.prod.yml) and the local
+# stack's (deploy/observability/alertmanager.yml): keep the three in step.
+#
+# Nothing in this file is secret or belongs to one person, so it can be a
+# plain file in Git. The bot token and the chat id are read from files that
+# the Secret "telegram" provides (alertmanager.yaml). The cluster runs
+# Alertmanager 0.35, which can read the chat id from a file; production's
+# 0.28 can read only the token that way, which is why Compose renders the
+# chat id into its config instead.
+route:
+  receiver: telegram
+  group_by: [alertname]
+  # A new alert notifies quickly; repeats of the SAME alert are throttled,
+  # and repeat until it is resolved.
+  group_wait: 30s
+  repeat_interval: 4h
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /etc/alertmanager/telegram/TELEGRAM_BOT_TOKEN
+        chat_id_file: /etc/alertmanager/telegram/TELEGRAM_CHAT_ID
+        parse_mode: HTML
+        message: '{{ template "telegram.mb.message" . }}'
+templates:
+  - /etc/alertmanager/templates/*.tmpl

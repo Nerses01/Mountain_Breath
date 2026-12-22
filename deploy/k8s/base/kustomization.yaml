@@ -12,6 +12,17 @@ resources:
   - postgres.yaml
   - api.yaml
   - web.yaml
+  - cleanup.yaml
+  - backup.yaml
+  # Monitoring (K7). kube-state-metrics is not here: Helm installs it
+  # (deploy/k8s/kube-state-metrics.values.yaml, release.ps1).
+  - prometheus.yaml
+  - alertmanager.yaml
+  - grafana.yaml
+  # The alert rules, Telegram message and dashboard Compose uses too, as
+  # ConfigMaps. A folder with its own kustomization.yaml, because Kustomize
+  # refuses to read single files from outside this one.
+  - ../../observability
 
 # The API's settings. Kustomize writes them as a ConfigMap named
 # api-<hash of the content>, and changes every reference to "api" to match.
@@ -37,3 +48,32 @@ configMapGenerator:
       # addresses in 10.42.0.0/16, so this is "our nginx, and nobody from
       # outside".
       - MB_TRUSTED_PROXIES=10.42.0.0/16
+  # The backup's two scripts, as files (backup.yaml mounts them at
+  # /scripts). Generated for the same reason as above: an edited script
+  # gives a new name, so the CronJob changes, and its next Job uses it.
+  - name: backup-scripts
+    options:
+      labels:
+        app.kubernetes.io/name: backup
+        app.kubernetes.io/part-of: mountain-breath
+    files:
+      - backup/backup.sh
+      - backup/drill.sh
+  # What only the cluster's monitoring reads (K7). Hashed like the rest: an
+  # edited rule or route reaches its Pod by a rollout, with no step to
+  # remember. Compose needs `--force-recreate` for the same (P7).
+  - name: prometheus
+    options:
+      labels:
+        app.kubernetes.io/name: prometheus
+        app.kubernetes.io/part-of: mountain-breath
+    files:
+      - monitoring/prometheus.yml
+      - monitoring/cluster-alerts.yml
+  - name: alertmanager
+    options:
+      labels:
+        app.kubernetes.io/name: alertmanager
+        app.kubernetes.io/part-of: mountain-breath
+    files:
+      - monitoring/alertmanager.yml

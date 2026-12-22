@@ -10,11 +10,11 @@
 #   k3d cluster stop mountain-breath          # frees ~700 MB; `start` resumes
 #   k3d cluster delete mountain-breath        # always allowed: rebuild from files
 #
-# release.ps1 copies our images into the node, which runs its own containerd
-# and cannot see Docker's. Do not add postgres:17-alpine to that import.
-# Docker lists that image for eight processors but holds the files of one,
-# containerd then rejects the whole archive, and our images with it. k3d logs
-# ERRO, still exits 0 and says "Successfully imported".
+# release.ps1 copies our images into every node, each of which runs its own
+# containerd and cannot see Docker's. Do not add postgres:17-alpine to that
+# import. Docker lists that image for eight processors but holds the files
+# of one, containerd then rejects the whole archive, and our images with it.
+# k3d logs ERRO, still exits 0 and says "Successfully imported".
 #
 # k3d runs k3s inside Docker: each Kubernetes node is one container. k3s is
 # the same distribution the laptop would run (K10), so nothing learned here
@@ -24,11 +24,17 @@ kind: Simple
 metadata:
   name: mountain-breath
 
-# One node that is both control plane and worker. More nodes on one PC
-# would share one disk and one power cable: no extra availability, only
-# extra memory.
+# One node that is both control plane and worker, and since K5 one more
+# that is only a worker (an "agent"), so that scheduling has a choice to
+# make: where the two web Pods go, why the API Pods all go to one node,
+# what emptying a node does. It costs about 150 MB. Both are containers on
+# one PC, sharing one disk and one power cable: something to learn from,
+# not extra availability.
+#
+# The number of nodes is fixed when the cluster is created: change it, then
+# delete the cluster and create it again.
 servers: 1
-agents: 0
+agents: 1
 
 # Pinned. k3d 5.9.0 would otherwise pick its own default (k3s 1.35.5), and a
 # k3d upgrade would quietly change the Kubernetes version under us. This
