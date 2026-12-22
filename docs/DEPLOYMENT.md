@@ -119,9 +119,13 @@ Host github.com
 EOF
 ```
 
-**b) GHCR pull token.** 💻 GitHub → Settings → Developer settings →
-Personal access tokens (classic) → generate with ONLY `read:packages`.
-🖥️ `docker login ghcr.io -u Nerses01` (paste the token as password).
+**b) GHCR pull token, for pulling by hand.** The deploy job brings its
+own token and logs out afterwards (decision #121), so the server keeps no
+registry credential between deploys. The first boot and any manual deploy
+need one: 💻 GitHub → Settings → Developer settings → Personal access
+tokens (classic) → generate with ONLY `read:packages` and a short expiry
+(7 days is plenty). 🖥️ `docker login ghcr.io -u Nerses01` (paste the
+token as password) before the `pull`, `docker logout ghcr.io` after.
 
 ## 5. Clone and configure
 
@@ -318,7 +322,7 @@ docker compose -f deploy/docker-compose.prod.yml up -d \
 |---|---|
 | See status | `docker compose -f deploy/docker-compose.prod.yml ps` |
 | Tail API logs | `docker compose -f deploy/docker-compose.prod.yml logs -f api` |
-| Manual deploy | `git pull && docker compose -f deploy/docker-compose.prod.yml pull && docker compose -f deploy/docker-compose.prod.yml run --rm -T migrate && docker compose -f deploy/docker-compose.prod.yml up -d` (migrate first: decision #117) |
+| Manual deploy | log in first (step 4b), then `git pull && docker compose -f deploy/docker-compose.prod.yml pull && docker compose -f deploy/docker-compose.prod.yml run --rm -T migrate && docker compose -f deploy/docker-compose.prod.yml up -d` (migrate first: decision #117) |
 | Backup now | `bash deploy/backup.sh` (the timer does this nightly at 03:30) |
 | Backup status | `systemctl list-timers mb-backup.timer` · `journalctl -u mb-backup --since yesterday` |
 | Prove a backup restores | `bash deploy/restore.sh --drill latest` |

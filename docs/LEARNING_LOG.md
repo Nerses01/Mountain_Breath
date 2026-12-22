@@ -17,6 +17,35 @@ Template for an entry:
 
 ---
 
+## 2026-12-22 — The deploy after PR #11 failed at login (decision #121)
+
+**Worked on:** PR #11 merged, every check green, and the deploy job stopped at
+`docker login ghcr.io` with `denied`. The personal token in `GH_PAT` had
+expired. The shop never noticed: the script stops at the first error
+(`set -e`), so nothing was pulled and the September containers kept serving.
+The deploy job now logs in with its own `GITHUB_TOKEN` and logs out at the end.
+
+**Learned:**
+- *A credential that is used rarely fails late.* Set on 2 September, last used
+  7 September, expired in between, and found three months later by the one
+  deploy that mattered. A token made for each run can't do that.
+- *Every job has a token of its own.* GitHub issues it for one run with the
+  `permissions:` the job names, and it dies with the job. Naming permissions
+  sets every scope not named to none.
+- *`trap … EXIT` is a scope guard.* The shell runs it however the script ends,
+  including the early exit `set -e` makes on a failure. Like a C++ destructor,
+  it runs when control leaves, for any reason.
+- *Copying files is part of the release.* The copy step runs before the login,
+  so the server got the new Compose file without the new images. That is safe
+  only while nobody runs `up` there by hand.
+
+**Questions / to revisit:**
+- The copy step and the pull are two halves of one release that can come
+  apart. Should the copy go to a new folder and become the live one only after
+  `up` succeeds?
+
+---
+
 ## 2026-12-21 — K4: releases with no lost requests (decisions #119, #120)
 
 **Worked on:** probes, the stopping sequence, memory limits, and

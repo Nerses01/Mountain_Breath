@@ -201,7 +201,8 @@ token that says which tunnel it is.
 Same as DEPLOYMENT.md steps 4–6 with a tunnel-flavored `.env`. 🖥️:
 
 ```bash
-# GHCR pull token (read:packages only) — DEPLOYMENT.md step 4b
+# GHCR pull token for this first pull (read:packages only, short expiry) —
+# DEPLOYMENT.md step 4b. Deploys after this bring their own (decision #121).
 docker login ghcr.io -u Nerses01
 
 sudo mkdir -p /opt/mountain-breath && sudo chown deploy:deploy /opt/mountain-breath
@@ -229,6 +230,7 @@ chmod 600 .env
 
 cd /opt/mountain-breath
 docker compose -f deploy/docker-compose.prod.yml pull
+docker logout ghcr.io                                               # the server keeps no registry credential
 docker compose -f deploy/docker-compose.prod.yml up -d
 docker compose -f deploy/docker-compose.prod.yml ps                 # wait: everything healthy
 docker compose -f deploy/docker-compose.prod.yml logs cloudflared   # expect: "Registered tunnel connection" ×4
@@ -261,13 +263,14 @@ docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d 
 | Secret | `TS_OAUTH_CLIENT_ID` | from step 5.2 |
 | Secret | `TS_OAUTH_SECRET` | from step 5.2 |
 | Secret | `POSTGRES_PASSWORD` | same value as in `deploy/.env` |
-| Secret | `GH_PAT` | the `read:packages` token |
 | Variable | `TARGET_DIR` | `/opt/mountain-breath` |
 | Variable | `DOMAIN` | `mountainbreath.com` |
 | Variable | `DEPLOY_ENABLED` | `true` |
 
 (The tunnel token stays only in the server's `deploy/.env` — CI never
-needs it, since compose reads that file on the server.)
+needs it, since compose reads that file on the server. No registry token
+either: the job hands the server its own `GITHUB_TOKEN` for the pull,
+decision #121.)
 
 From then on: **merge to master → CI green → images published → the
 runner joins the tailnet → the laptop pulls and restarts.** Verify with
@@ -302,8 +305,9 @@ docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d 
 A release from before #116 expects the SQL files in a folder on the server, so
 going back that far needs the compose file of that commit as well.
 
-**Deploying by hand?** Run the same three commands the job runs, in this
-order: `pull`, `run --rm migrate`, `up -d`. A bare `up -d` brings back the
+**Deploying by hand?** Log in first (DEPLOYMENT.md step 4b), then run the
+same three commands the job runs, in this order: `pull`, `run --rm
+migrate`, `up -d`. A bare `up -d` brings back the
 outage this section began with.
 
 ## 10. Backups
