@@ -1,0 +1,11 @@
+# Offers seed.sql to Kubernetes as a ConfigMap. It sits here because
+# Kustomize only reads files from its own folder down; the local overlay
+# (deploy/k8s/overlays/local) refers to this folder.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: seed
+    files: [seed.sql]
+    options:
+      # A stable name: a finished Job cannot be changed to point at a new one.
+      disableNameSuffixHash: true

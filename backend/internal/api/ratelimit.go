@@ -1,7 +1,6 @@
 package api
 
 import (
-	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -15,7 +14,7 @@ import (
 // Design: a FIXED-WINDOW counter per key, not a token bucket. The property
 // password protection needs is crude — "no key gets more than N attempts
 // per window" — and a window counter delivers it in twenty lines with one
-// knob. Its known wart (a burst straddling the window boundary can see up
+// knob, N, which is why the two limits below are two instances of it. Its known wart (a burst straddling the window boundary can see up
 // to 2N) is harmless at these numbers: twenty guesses per ten minutes stops
 // no customer and every dictionary.
 //
@@ -41,11 +40,25 @@ type window struct {
 	count int
 }
 
-func newRateLimiter() *rateLimiter {
+const (
+	attemptWindow = 10 * time.Minute
+
+	// One visitor against one account.
+	attemptsPerAccount = 10
+
+	// One address against ALL accounts together. Far above the other number
+	// because an address is not a person: providers here put many homes
+	// behind one (CGNAT, decision #100), and those neighbours share this
+	// budget. It has to be a number that honest people never reach between
+	// them, and that still makes trying a list of stolen passwords useless.
+	attemptsPerAddress = 100
+)
+
+func newRateLimiter(limit int) *rateLimiter {
 	return &rateLimiter{
 		windows: make(map[string]*window),
-		limit:   10,
-		span:    10 * time.Minute,
+		limit:   limit,
+		span:    attemptWindow,
 		now:     time.Now,
 	}
 }
@@ -84,14 +97,23 @@ func (rl *rateLimiter) sweep(now time.Time) {
 	}
 }
 
-// limitKey buckets attempts by client IP AND the account being tried, so an
-// attacker hammering one account is stopped without locking that account's
-// real owner out from their own address, and a botnet spreading one guess
-// across many accounts still burns its per-IP allowance.
-func limitKey(r *http.Request, email string) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	return host + "|" + email
+// allowAttempt is the one question the anonymous email-taking endpoints ask:
+// may this visitor try this email now? Two budgets answer, because there are
+// two ways to guess:
+//
+//   - MANY passwords on ONE account. Counted per (address, account), so the
+//     attacker is stopped and the account's real owner, at another address,
+//     is not. That promise depends on clientAddr: until 2026-12 this read
+//     r.RemoteAddr, which behind nginx is nginx, so the address half was the
+//     same for everyone and any stranger could spend a customer's attempts.
+//   - ONE password on MANY accounts. Every account is a fresh pair, so the
+//     first budget never notices. The second counts the address alone.
+//
+// The address is asked FIRST, and && stops there when it says no. The order
+// matters: the pair's key contains text the caller invents, so every made-up
+// email is one more map entry. Asked this way round, one address can create
+// at most attemptsPerAddress of them per window.
+func (s *Server) allowAttempt(r *http.Request, email string) bool {
+	addr := addrBucket(s.clientAddr(r))
+	return s.addressLimiter.allow(addr) && s.accountLimiter.allow(addr+"|"+email)
 }

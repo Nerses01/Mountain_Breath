@@ -1,0 +1,10 @@
+# The shop's namespace (PLAN_KUBERNETES K1). Every object of ours lives in
+# it, which gives three things: `kubectl get all -n mountain-breath` shows
+# only the shop, `kubectl delete namespace mountain-breath` removes all of
+# it at once, and in-cluster DNS names end in .mountain-breath.svc.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mountain-breath
+  labels:
+    app.kubernetes.io/part-of: mountain-breath

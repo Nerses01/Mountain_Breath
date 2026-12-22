@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -232,8 +233,24 @@ type NewsletterStore interface {
 	UnsubscribeNewsletter(ctx context.Context, token string) error
 }
 
+// MailBudgetStore counts sends against the mail relay's daily quota
+// (decision #114). In the database because the quota is shared by every
+// API process, and so must the count be.
+type MailBudgetStore interface {
+	// SpendMailBudget records one mail of this kind if fewer than limit
+	// were sent within window, and reports whether it did.
+	SpendMailBudget(ctx context.Context, kind string, limit int, window time.Duration) (bool, error)
+}
+
+// HealthStore is the readiness probe's slice: can the database answer a
+// query right now?
+type HealthStore interface {
+	Ping(ctx context.Context) error
+}
+
 // Store embeds the per-entity interfaces into the one the Server depends on.
 type Store interface {
+	HealthStore
 	CategoryStore
 	CategoryAdminStore
 	ProductStore
@@ -246,6 +263,7 @@ type Store interface {
 	PromoStore
 	AccountStore
 	NewsletterStore
+	MailBudgetStore
 }
 
 // Options are the E8 dependencies main wires in: how to send mail, the
@@ -268,6 +286,14 @@ type Options struct {
 	// customer's order reads and in the confirmation mail. The zero value
 	// means "details follow by email".
 	BankDetails domain.BankDetails
+	// Address ranges of our own reverse proxies — the only peers whose
+	// X-Real-IP header is believed (see clientAddr). Empty = believe nobody.
+	TrustedProxies []netip.Prefix
+	// The mail relay's quota for any 24 hours (decision #114). Mail a
+	// stranger can trigger takes a share of it, so order mail keeps the
+	// rest. Zero = no quota to protect: the log sink, and every test that
+	// does not ask for one.
+	MailDailyLimit int
 }
 
 // Server holds the dependencies of the HTTP layer. Handlers are methods on it,
@@ -282,7 +308,12 @@ type Server struct {
 	publicURL  string
 	bank       domain.BankDetails
 	google     googleOAuth
-	limiter    *rateLimiter
+
+	// Two budgets, asked together by allowAttempt.
+	accountLimiter *rateLimiter
+	addressLimiter *rateLimiter
+	trustedProxies []netip.Prefix
+	mailDailyLimit int
 }
 
 // extraCollectors lets main contribute collectors that need dependencies the
@@ -314,7 +345,10 @@ func NewServer(log *slog.Logger, store Store, devMode bool, uploadsDir string,
 			tokenURL:     opts.GoogleTokenURL,
 			userinfoURL:  opts.GoogleUserinfoURL,
 		},
-		limiter: newRateLimiter(),
+		accountLimiter: newRateLimiter(attemptsPerAccount),
+		addressLimiter: newRateLimiter(attemptsPerAddress),
+		trustedProxies: opts.TrustedProxies,
+		mailDailyLimit: opts.MailDailyLimit,
 	}
 }
 
@@ -326,7 +360,18 @@ func (s *Server) Routes() chi.Router {
 	r.Use(s.requestLogger)
 	r.Use(s.recoverPanic)
 
-	r.Get("/health", s.handleHealth)
+	// Two questions an orchestrator asks, each with its own reaction (see
+	// handlers.go). /health is the older name for the first one; Docker, CI,
+	// Playwright and nginx use it, so it stays.
+	//
+	// nginx proxies /health but NOT these two: probes talk to the API
+	// directly, and /readyz costs a database round trip. Careful with that:
+	// asked for /readyz, the public site answers 200 with the storefront's
+	// index.html, as it does for any unknown path. An uptime monitor pointed
+	// there would be green forever.
+	r.Get("/health", s.handleLive)
+	r.Get("/livez", s.handleLive)
+	r.Get("/readyz", s.handleReady)
 
 	// Scrape endpoint for Prometheus. Reachable inside the compose network
 	// and on localhost in dev — nginx does NOT proxy it, so it is never

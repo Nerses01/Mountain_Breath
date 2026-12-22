@@ -26,8 +26,13 @@ playwright-report/
 .env
 .env.*
 !.env.example
+!.env.secret.example
 *.token
 deploy/backup.env
+
+# --- Kubernetes ---
+# which version the local cluster runs; written by deploy/k8s/release.ps1
+deploy/k8s/overlays/local/release/
 
 # --- Docker ---
 # local DB volumes if bind-mounted

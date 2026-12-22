@@ -82,6 +82,15 @@ export const en = {
     promo_min_subtotal: 'This code needs a larger basket',
     unknown: 'This value is not valid',
   },
+  // The same contract one level up: codes for a request refused AS A WHOLE
+  // (no `fields`). useFieldErrors looks a form-level code up here and falls
+  // back to the server's own English sentence for any code not listed, so
+  // this catalogue only needs the refusals a visitor can act on.
+  errors: {
+    too_many_attempts: 'Too many attempts. Please wait a few minutes and try again.',
+    // Decision #114: the shop's daily allowance of confirmation emails.
+    mail_quota_reached: 'We cannot send any more confirmation emails today. Please try again tomorrow.',
+  },
   // Shared UI states. These belong in `common` rather than being repeated
   // per page: "Loading…" said five different ways in five files is five
   // things to translate and five chances to drift.

@@ -46,9 +46,30 @@ func (s *Server) handleNewsletterSubscribe(w http.ResponseWriter, r *http.Reques
 		s.respondValidationError(w, map[string]string{"email": domain.ValidationEmailFormat})
 		return
 	}
-	if !s.limiter.allow(limitKey(r, email)) {
+	if !s.allowAttempt(r, email) {
 		s.respondError(w, http.StatusTooManyRequests, "too_many_attempts",
 			"too many attempts — try again later")
+		return
+	}
+
+	// The shop's mail allowance (decision #114), asked BEFORE the store
+	// hears about this address. Asked after, the answer would depend on the
+	// address: a live subscriber needs no mail and would get 204 while
+	// everyone else got 429, and the form would tell anyone who is on the
+	// list. The price: a live subscriber who submits again spends one unit
+	// and gets no mail. 429 rather than 503 because RFC 6585 allows the
+	// count to be "across the entire server", and the visitor can act on
+	// it: come back tomorrow.
+	allowed, err := s.spendMail(r.Context(), mailNewsletterConfirm)
+	if err != nil {
+		s.log.Error("spending newsletter mail allowance", "error", err)
+		s.respondError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if !allowed {
+		s.log.Warn("newsletter mail allowance used up for today")
+		s.respondError(w, http.StatusTooManyRequests, "mail_quota_reached",
+			"no more confirmation emails can be sent today — try again tomorrow")
 		return
 	}
 

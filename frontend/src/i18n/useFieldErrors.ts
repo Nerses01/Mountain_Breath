@@ -32,10 +32,22 @@ export function useFieldErrors(error: unknown) {
     })
   }
 
+  /**
+   * The sentence for a request refused as a whole. A code the `errors`
+   * catalogue knows renders in the reader's language; any other falls back
+   * to the server's own (English) message, which is what every form showed
+   * before the catalogue existed. So an unlisted code is no worse than
+   * before, and listing one is all it takes to translate it.
+   */
+  function formError(): string | undefined {
+    if (!apiError || apiError.fields) return undefined
+    return t(`errors:${apiError.code}`, { defaultValue: apiError.message })
+  }
+
   return {
     /** True when the request failed for a reason not tied to one field. */
     hasFormError: Boolean(apiError && !apiError.fields),
-    formError: apiError && !apiError.fields ? apiError.message : undefined,
+    formError: formError(),
     fieldError,
   }
 }

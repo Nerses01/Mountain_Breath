@@ -1,0 +1,59 @@
+# The learning cluster on this PC: the base, plus what only it needs
+# (PLAN_KUBERNETES K2 to K4).
+#
+#   cp deploy/k8s/overlays/local/.env.secret.example deploy/k8s/overlays/local/.env.secret   # then edit it
+#   kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
+#   kubectl --context k3d-mountain-breath kustomize deploy/k8s/overlays/local   # print it, apply nothing
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mountain-breath
+resources:
+  - ../../base
+  # A folder with its own kustomization.yaml, because Kustomize refuses to
+  # read single files from outside this one.
+  - ../../../../backend/seed
+  - seed.yaml
+  - mailpit.yaml
+
+# Which version runs: a generated, git-ignored folder that names one image
+# tag. deploy/k8s/release.ps1 writes it. Without it, apply stops here.
+components:
+  - release
+
+# Added to the base's settings, not instead of them: "merge" is an override
+# that calls the base version first.
+configMapGenerator:
+  - name: api
+    behavior: merge
+    literals:
+      - MB_SMTP_ADDR=mailpit:1025
+      # The links in those mails. The visitor's address, not the cluster's.
+      - MB_PUBLIC_URL=http://localhost:8088
+
+# The door to this PC. NodePort opens one port on every node, here one, and
+# k3d.yaml maps 127.0.0.1:8088 to it. 30000–32767 is the NodePort range.
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: web
+        namespace: mountain-breath
+      spec:
+        type: NodePort
+        ports:
+          - port: 80 # which entry of the list to change
+            nodePort: 30080
+
+# Written into the cluster from the git-ignored .env.secret. Without that
+# file, apply stops here with "no such file".
+secretGenerator:
+  - name: postgres
+    envs: [.env.secret]
+    options:
+      # Kustomize normally appends a hash of the content to the name, so
+      # that new content means new Pods (base/kustomization.yaml does).
+      # Not for this password: Postgres ignores a new one once its data
+      # exists, so rolling the Pods would only lock the API out. Changing a
+      # database password is a procedure, not an edit.
+      disableNameSuffixHash: true

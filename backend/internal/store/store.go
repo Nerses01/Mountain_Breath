@@ -24,6 +24,15 @@ func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// Ping makes one round trip to the database on a pooled connection. The
+// caller's context decides how long it may take.
+func (s *Store) Ping(ctx context.Context) error {
+	if err := s.pool.Ping(ctx); err != nil {
+		return fmt.Errorf("pinging database: %w", err)
+	}
+	return nil
+}
+
 // ListCategories returns categories with their names in the requested
 // language.
 //

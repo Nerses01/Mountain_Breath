@@ -1,0 +1,124 @@
+# The database: one Pod with an identity, and a disk that outlives it
+# (PLAN_KUBERNETES K2 and K4).
+
+# Settings that are not secret. The password comes from the Secret
+# `postgres`, which an overlay generates.
+#
+# All three are read ONCE, when the image finds an empty data folder and
+# creates the database. Changing them later changes nothing in Postgres.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: mountain-breath
+data:
+  POSTGRES_USER: mb
+  POSTGRES_DB: mountain_breath
+---
+# A headless Service: clusterIP None means no virtual address and no load
+# balancing. The name `postgres` resolves straight to the Pod's own IP. A
+# StatefulSet requires one, and gives each Pod a DNS name under it:
+# postgres-0.postgres.mountain-breath.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+# Like a Deployment, but its Pods are not interchangeable. The Pod is always
+# postgres-0, the replacement is created only after the old one is gone (two
+# Postgres processes on one data folder would destroy it), and it gets the
+# SAME claim back.
+#
+# replicas stays 1. A second Pod would be a second, empty database, not a
+# copy of the first: replication is Postgres's own job, not Kubernetes's.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine # the same as Compose
+          ports:
+            - name: postgres
+              containerPort: 5432
+          envFrom:
+            - configMapRef:
+                name: postgres
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+            # A folder INSIDE the volume. On a real disk the volume's root
+            # holds a lost+found folder, and Postgres refuses to create a
+            # database in a folder that is not empty.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          # The request is high for what it uses, on purpose. When the whole
+          # machine runs out of memory, the kernel first kills what is
+          # furthest above its request, and that must not be the database.
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          # Over TCP, because while the image creates a new database it runs
+          # a temporary server that answers on the local socket only.
+          #
+          # No livenessProbe, on purpose. After a crash Postgres replays its
+          # log and says "not yet" for as long as that takes. A probe would
+          # kill it in the middle, and it would start over.
+          readinessProbe:
+            exec:
+              command: [pg_isready, --host=127.0.0.1, --username=mb, --dbname=mountain_breath]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  # One claim per Pod, named data-postgres-0. No storage class is named, so
+  # the cluster's default provides the disk: k3s's local-path, a folder on
+  # the node. The claim outlives the Pod and even this StatefulSet. It does
+  # NOT outlive `kubectl delete pvc` or deleting the namespace, and
+  # local-path then deletes the data with it.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: postgres
+          app.kubernetes.io/part-of: mountain-breath
+      spec:
+        accessModes: [ReadWriteOnce] # mounted by one node at a time
+        resources:
+          requests:
+            storage: 1Gi # local-path does not enforce it; a cloud disk would

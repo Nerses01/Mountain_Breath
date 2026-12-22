@@ -273,6 +273,39 @@ From then on: **merge to master → CI green → images published → the
 runner joins the tailnet → the laptop pulls and restarts.** Verify with
 a tiny change and `gh run watch`.
 
+### When a migration fails
+
+The api image carries its own migrations (decision #116). The deploy job
+applies them with `docker compose run --rm migrate` before `up -d` touches
+anything (decision #117). If one fails, the job fails at that step and **the
+old release keeps serving**. The data is intact, because each migration
+applies whole or not at all; only a "dirty" mark is left. The job's log holds
+the reason (the run's container is removed with it). The mark:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c \
+  "select version, dirty from schema_migrations"
+```
+
+- Nothing is urgent: the old containers keep the shop up, and even after a
+  reboot they start from the image they were made from, not from `:latest`.
+- **Fastest:** revert the merge on `master`. The older release starts on the
+  marked database and only logs a warning.
+- **Then, before deploying the corrected migration**, clear the mark by hand.
+  With 29 as the one that failed, go back to 28:
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c \
+  "update schema_migrations set version = 28, dirty = false"
+```
+
+A release from before #116 expects the SQL files in a folder on the server, so
+going back that far needs the compose file of that commit as well.
+
+**Deploying by hand?** Run the same three commands the job runs, in this
+order: `pull`, `run --rm migrate`, `up -d`. A bare `up -d` brings back the
+outage this section began with.
+
 ## 10. Backups
 
 [DEPLOYMENT.md](DEPLOYMENT.md) step 7 applies unchanged — the systemd
@@ -317,6 +350,18 @@ day, no branding — Brevo's free plan stamps "Sent with Brevo" on every
 message, which is not what a password reset should look like. The api's
 one-method mailer stays exactly what dev exercises against Mailpit; only
 the address and the credentials change.
+
+**The daily 100 is guarded by the api** (decision #114). Newsletter
+confirmations and password resets, the two mails a stranger can trigger,
+may each use 20 in any 24 hours; order mail is not counted and keeps the
+rest. Past its 20 the footer form says "try again tomorrow", and a reset
+sends nothing, with `reset mail allowance used up` in the api log. Raise
+`MB_MAIL_DAILY_LIMIT` in `deploy/.env` together with the plan. To start
+the count over (after testing, say):
+
+```bash
+docker compose -f deploy/docker-compose.prod.yml exec -T postgres psql -U mb -d mountain_breath -c "TRUNCATE mail_sends"
+```
 
 💻 In the browser:
 
@@ -543,7 +588,7 @@ edge without ever reaching the laptop.
 
    That toggle warns about `ERR_TOO_MANY_REDIRECTS` "if your origin
    also forces HTTPS redirects". Ours does not, and the proof is one
-   line of [nginx.conf](../frontend/nginx.conf): `listen 80;` with no
+   line of [nginx.conf.template](../frontend/nginx.conf.template): `listen 80;` with no
    `return 301 https://` anywhere, and no scheme redirect in the API
    either. The loop it warns about needs an origin that answers "use
    https" to the plain-http request Cloudflare forwards; ours never
@@ -601,6 +646,29 @@ The dashboards and alert rules are provisioned from
 the compose file). Alerts reach the family's phone through the Telegram
 receiver of step 12; this UI is where one gets silenced during planned
 work.
+
+## Measure the deploy gap
+
+How many requests does one deploy lose? Compose stops the old API before it
+starts the new one, so the answer is never zero, and PLAN_KUBERNETES K4 needs
+this machine's number to compare with. The script asks nginx for the category
+list 50 times a second while you replace the API.
+
+💻 `scp load/deploy-gap.js capybara@homeserver:/tmp/`, then 🖥️:
+
+```bash
+cd /opt/mountain-breath
+docker run --rm --network host -v /tmp/deploy-gap.js:/deploy-gap.js:ro \
+  -e BASE_URL=http://localhost:8081 grafana/k6:2.1.0 run --quiet /deploy-gap.js &
+sleep 20
+docker compose -f deploy/docker-compose.prod.yml up -d --force-recreate --no-deps api
+wait     # the summary prints when the 60 seconds are over
+```
+
+**This replaces the live API**, exactly as every deploy does: visitors see the
+same short gap. Pick a quiet moment, run it three times, and write the
+numbers in the Learning Log. `could not be sent` must be 0, or the machine was
+too busy for the numbers to mean anything. On the dev PC: 5 failed, 0.4 s.
 
 ## Limits to know about
 

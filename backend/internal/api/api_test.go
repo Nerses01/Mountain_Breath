@@ -23,6 +23,9 @@ import (
 // interfaces are defined at the consumer: handler tests need no database,
 // no Docker, no network, and run in microseconds.
 type fakeStore struct {
+	// ping stands in for the database's health; nil = it answers at once.
+	ping func(ctx context.Context) error
+
 	categories []domain.Category
 	products   []domain.Product
 	// session token → user, simulating the sessions table
@@ -132,6 +135,10 @@ type fakeStore struct {
 	newsletterLive         bool
 	newsletterConfirmed    string
 	newsletterUnsubscribed string
+
+	// Decision #114: mail sent per kind, and an error to fail with.
+	mailSpent     map[string]int
+	mailBudgetErr error
 }
 
 func newFakeStore() *fakeStore {
@@ -402,6 +409,13 @@ func (f *fakeStore) CanReview(_ context.Context, _ int64, _ string) (bool, error
 }
 
 // --- UserStore / SessionStore (only what these tests exercise) ---
+
+func (f *fakeStore) Ping(ctx context.Context) error {
+	if f.ping == nil {
+		return nil
+	}
+	return f.ping(ctx)
+}
 
 func (f *fakeStore) CreateUser(_ context.Context, u *domain.User) error {
 	u.ID = 1
@@ -876,6 +890,24 @@ func (f *fakeStore) UnsubscribeNewsletter(_ context.Context, token string) error
 	}
 	f.newsletterUnsubscribed = token
 	return nil
+}
+
+// --- MailBudgetStore (decision #114) ---
+
+// SpendMailBudget counts like the real one but has no clock: a handler
+// test never lives long enough for a window to slide.
+func (f *fakeStore) SpendMailBudget(_ context.Context, kind string, limit int, _ time.Duration) (bool, error) {
+	if f.mailBudgetErr != nil {
+		return false, f.mailBudgetErr
+	}
+	if f.mailSpent == nil {
+		f.mailSpent = make(map[string]int)
+	}
+	if f.mailSpent[kind] >= limit {
+		return false, nil
+	}
+	f.mailSpent[kind]++
+	return true, nil
 }
 
 // --- test helpers ---

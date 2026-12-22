@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,11 @@ import (
 const (
 	maxImageBytes = 5 << 20  // 5 MB
 	maxVideoBytes = 50 << 20 // 50 MB — a "short clip" cap, not a hosting service
+
+	// How much of an upload stays in memory; the rest goes to a temporary
+	// file. It decides how much memory the API needs, and so its limit in
+	// Kubernetes (deploy/k8s/base/api.yaml).
+	maxUploadMemory = 1 << 20
 )
 
 // Allowed types, keyed by the SNIFFED content type — the client-supplied
@@ -46,7 +52,18 @@ func (s *Server) receiveUpload(
 	productID int64, field string, maxBytes int64, allowed map[string]string,
 ) (url, diskPath string, ok bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	file, _, err := r.FormFile(field)
+	// Parse before FormFile does it with its default of 32 MB in memory.
+	err := r.ParseMultipartForm(maxUploadMemory)
+	if r.MultipartForm != nil {
+		// net/http deletes the temporary file after a request, but only from
+		// the request IT made. Our middleware passes on copies (WithContext),
+		// the form hangs on the copy, and the file would stay forever.
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+	var file multipart.File
+	if err == nil {
+		file, _, err = r.FormFile(field)
+	}
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

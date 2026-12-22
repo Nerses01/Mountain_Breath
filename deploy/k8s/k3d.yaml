@@ -1,0 +1,74 @@
+# The local learning cluster (docs/PLAN_KUBERNETES.md, K1), as a file.
+# From nothing to a seeded shop in two or three minutes, half of it spent
+# downloading Postgres. The storefront is at http://localhost:8088. Once,
+# before the first run: copy overlays/local/.env.secret.example to
+# .env.secret beside it, and edit it.
+#
+#   k3d cluster create --config deploy/k8s/k3d.yaml
+#   powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1    # build, copy in, apply, wait
+#
+#   k3d cluster stop mountain-breath          # frees ~700 MB; `start` resumes
+#   k3d cluster delete mountain-breath        # always allowed: rebuild from files
+#
+# release.ps1 copies our images into the node, which runs its own containerd
+# and cannot see Docker's. Do not add postgres:17-alpine to that import.
+# Docker lists that image for eight processors but holds the files of one,
+# containerd then rejects the whole archive, and our images with it. k3d logs
+# ERRO, still exits 0 and says "Successfully imported".
+#
+# k3d runs k3s inside Docker: each Kubernetes node is one container. k3s is
+# the same distribution the laptop would run (K10), so nothing learned here
+# is relearned there. The cluster's kubectl context is k3d-mountain-breath.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: mountain-breath
+
+# One node that is both control plane and worker. More nodes on one PC
+# would share one disk and one power cable: no extra availability, only
+# extra memory.
+servers: 1
+agents: 0
+
+# Pinned. k3d 5.9.0 would otherwise pick its own default (k3s 1.35.5), and a
+# k3d upgrade would quietly change the Kubernetes version under us. This
+# PC's kubectl (Docker Desktop's) is 1.36: one minor version away, which is
+# the most kubectl supports.
+image: rancher/k3s:v1.37.3-k3s1
+
+# The Kubernetes API, the door kubectl knocks on. Bound to this PC only:
+# k3d's default listens on every network interface, which offers the
+# cluster's API to anyone on the home Wi-Fi (behind client certificates,
+# but there is no reason to offer it at all).
+kubeAPI:
+  hostIP: 127.0.0.1
+  hostPort: "6445"
+
+# Browser → this PC's 8088 → the node container's 30080, the NodePort that
+# deploy/k8s/overlays/local asks for. Also bound to this PC only. `:direct`
+# publishes the port on the node container itself; k3d's default would
+# route it through the load balancer disabled below, and refuse.
+ports:
+  - port: 127.0.0.1:8088:30080
+    nodeFilters:
+      - server:0:direct
+
+options:
+  k3d:
+    wait: true
+    timeout: "180s"
+    # k3d normally adds an nginx container in front of the node(s), useful
+    # with several servers. With one, it is a hop with nothing to balance,
+    # and one container = one node is easier to reason about.
+    disableLoadbalancer: true
+  k3s:
+    extraArgs:
+      # k3s ships Traefik as an Ingress controller. Nothing here uses it
+      # before K8, and a cluster running only what we put in it is one we
+      # can explain. K8 brings a front door back, through the Gateway API.
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:*
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true

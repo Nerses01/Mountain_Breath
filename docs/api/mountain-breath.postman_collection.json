@@ -65,7 +65,7 @@
                 "health"
               ]
             },
-            "description": "Liveness probe. Returns 200 with `{\"status\":\"ok\"}` while the server is up. Later used by Docker healthchecks (Phase 8) and the load balancer (Phase 9)."
+            "description": "The older name of the liveness probe, kept because Docker's healthcheck, CI and Playwright use it. Same answer as /livez. The one probe nginx also proxies."
           },
           "event": [
             {
@@ -82,6 +82,76 @@
                   "});",
                   "",
                   "pm.test(\"body is {status: ok}\", () => {",
+                  "    pm.expect(pm.response.json().status).to.eql(\"ok\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Liveness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/livez",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "livez"
+              ]
+            },
+            "description": "Is the process stuck? Answers 200 {\"status\":\"ok\"} and checks nothing else — in particular NOT the database. The reaction to a failure is to kill the process, and restarting a healthy API does not repair a database.\n\nSend it to the API itself (the dev environment, :8080). nginx does not proxy this path: through the public site it answers 200 with the storefront's index.html, like any unknown URL, so it must never be used as an outside uptime check."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"body is {status: ok}, from the API and not from nginx\", () => {",
+                  "    pm.expect(pm.response.json().status).to.eql(\"ok\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/readyz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "readyz"
+              ]
+            },
+            "description": "Can this process serve customers right now? Makes one round trip to Postgres and gives up after 1 second. 200 {\"status\":\"ok\"}, or 503 not_ready. The reaction to a failure is to send no traffic here and ask again.\n\nTry it: `docker pause mb-postgres`, send (503 after a second, while Liveness still says 200), then `docker unpause mb-postgres`.\n\nSend it to the API itself (the dev environment, :8080). nginx does not proxy this path: through the public site it answers 200 with the storefront's index.html, like any unknown URL, so it must never be used as an outside uptime check."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"body is {status: ok}, from the API and not from nginx\", () => {",
                   "    pm.expect(pm.response.json().status).to.eql(\"ok\");",
                   "});"
                 ]
@@ -301,7 +371,7 @@
                 "login"
               ]
             },
-            "description": "Wrong password and unknown email return the SAME error — the API must not reveal which accounts exist (user enumeration).\n\nE8: the login body also accepts \"remember\": true — the session and its cookie then live 30 days instead of 7. The token is rotated at every login either way. Login is rate limited per (IP, email): 10 attempts per 10 minutes, counted BEFORE the password check so guessing cannot even spend the shop's bcrypt time. The 11th answers 429 too_many_attempts."
+            "description": "Wrong password and unknown email return the SAME error — the API must not reveal which accounts exist (user enumeration).\n\nE8: the login body also accepts \"remember\": true — the session and its cookie then live 30 days instead of 7. The token is rotated at every login either way. Login is rate limited per (IP, email): 10 attempts per 10 minutes, counted BEFORE the password check so guessing cannot even spend the shop's bcrypt time. The 11th answers 429 too_many_attempts. A second budget counts the address alone: 100 attempts per 10 minutes across login, forgot-password and newsletter subscribe together, whatever the emails."
           },
           "event": [
             {
@@ -4883,7 +4953,7 @@
                 "forgot-password"
               ]
             },
-            "description": "Requests a reset link. The answer is 204 WHETHER OR NOT the email exists — login already answers identically for unknown email and wrong password, and a reset endpoint that said 'sent!' for members and 'no such account' for strangers would be a free membership oracle. Rate limited per (IP, email) like login. The mailed link lands in the requester's language (?lang= / cookie / Accept-Language, as everywhere).",
+            "description": "Requests a reset link. The answer is 204 WHETHER OR NOT the email exists — login already answers identically for unknown email and wrong password, and a reset endpoint that said 'sent!' for members and 'no such account' for strangers would be a free membership oracle. Rate limited per (IP, email) like login. The mailed link lands in the requester's language (?lang= / cookie / Accept-Language, as everywhere). A second budget counts the address alone: 100 attempts per 10 minutes across login, forgot-password and newsletter subscribe together, whatever the emails. Decision #114: reset mails may use a fifth of the daily mail quota (MB_MAIL_DAILY_LIMIT, default 100) in any 24 hours, counted only for accounts that exist, so invented addresses spend nothing. Past that the answer is STILL 204 and no link is sent, because any other answer would reveal that the account exists; the api log says so with a warning.",
             "body": {
               "mode": "raw",
               "raw": "{\n    \"email\": \"definitely-not-registered@example.test\"\n}",
@@ -5332,7 +5402,7 @@
       "description": "Double opt-in: typing an address proves nothing (anyone can type anyone's), so the row is created unconfirmed and only the emailed link's click makes it live. The token is the sessions pattern's fourth use with one twist: it is NOT single-use and does NOT expire — it is the subscriber's permanent capability (confirm today, the unsubscribe link at the foot of every future issue).\n\nConfirm and unsubscribe are POSTs from the emailed link's PAGE, a deliberate departure from the plan's GET: corporate mail scanners prefetch every GET link in incoming mail, and a mutating GET gets 'clicked' by a robot before the human opens the message — auto-confirming the very consent double opt-in exists to prove. Scanners follow GETs; they do not submit forms.",
       "item": [
         {
-          "name": "Subscribe — always 204",
+          "name": "Subscribe — 204 whatever the history",
           "request": {
             "method": "POST",
             "header": [
@@ -5357,7 +5427,7 @@
                 }
               ]
             },
-            "description": "The footer form. 204 whatever the address's history (never seen, pending, already live) — no membership oracle. An already-confirmed subscriber gets NO mail, or every form submit would re-spam the shop's most loyal readers. Rate limited per (IP, email) like login: this endpoint mails arbitrary addresses on request, which unthrottled is a spam cannon. The lang matters — the confirm link lands the reader back in their language.",
+            "description": "The footer form. 204 whatever the address's history (never seen, pending, already live) — no membership oracle. An already-confirmed subscriber gets NO mail, or every form submit would re-spam the shop's most loyal readers. Rate limited per (IP, email) like login: this endpoint mails arbitrary addresses on request, which unthrottled is a spam cannon. The lang matters — the confirm link lands the reader back in their language. A second budget counts the address alone: 100 attempts per 10 minutes across login, forgot-password and newsletter subscribe together, whatever the emails. Decision #114: the shop's mail has a daily quota (MB_MAIL_DAILY_LIMIT, default 100, Resend's free plan), and confirmation mails may use a fifth of it in any 24 hours. Past that, EVERY address gets 429 {\"code\": \"mail_quota_reached\"} and nothing is saved. The allowance is asked before the address is looked at, so the refusal is the same for a live subscriber as for a stranger: still no membership oracle.",
             "body": {
               "mode": "raw",
               "raw": "{\n    \"email\": \"postman-reader@example.test\"\n}",

@@ -1,0 +1,67 @@
+# Fills the local catalogue, once (PLAN_KUBERNETES K2). Local overlay only:
+# production's catalogue is real data.
+#
+# A Job runs its Pod until it succeeds once, then stays as a record. A
+# second `apply` finds it finished and does nothing. To seed again, after
+# editing seed.sql say, delete it first:
+#   kubectl --context k3d-mountain-breath -n mountain-breath delete job seed
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed
+  labels:
+    app.kubernetes.io/name: seed
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  backoffLimit: 10 # retries before it is marked failed: Postgres may still be starting
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: seed
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      restartPolicy: OnFailure # retry in the same Pod; a Job may not use Always
+      # The tables must exist first, and nothing orders this Job after the
+      # API, so it waits. An API that is ready has migrated the database, and
+      # its Service leads nowhere before that.
+      #
+      # Nothing in this Job may change from release to release, because a
+      # Job's Pod template can never change: no api image (its tag moves) and
+      # no api ConfigMap (its name does). The next `apply` would fail here.
+      initContainers:
+        - name: wait-for-api
+          image: postgres:17-alpine
+          command:
+            - sh
+            - -c
+            - until wget -q -T 2 -O /dev/null http://api:8080/readyz; do sleep 1; done
+      containers:
+        - name: seed
+          image: postgres:17-alpine # for its psql
+          # --single-transaction: all of the catalogue or none of it.
+          # The file is MOUNTED, so its bytes reach psql untouched. Piping
+          # it through PowerShell is what turned Armenian into mojibake
+          # (CLAUDE.md, "Copy the file in, don't pipe it").
+          command:
+            - psql
+            - --host=postgres
+            - --username=mb
+            - --dbname=mountain_breath
+            - --set=ON_ERROR_STOP=1
+            - --single-transaction
+            - --quiet
+            - --file=/seed/seed.sql
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+          volumeMounts:
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+      volumes:
+        - name: seed
+          configMap:
+            name: seed
