@@ -2,44 +2,27 @@ package api
 
 import (
 	"net/http"
-	"sync"
 	"time"
 )
 
-// rateLimiter guards the endpoints where guessing pays: login, and the
-// forgot-password mailer (which would otherwise let anyone use the shop as
-// a spam cannon). Phase 11 parked it; E8 builds it, because this is the
-// phase with auth already open on the table.
+// The limiter guards the endpoints where guessing pays: login, and the
+// forgot-password and newsletter forms (which would otherwise let anyone use
+// the shop as a spam cannon). E8 built it.
 //
 // Design: a FIXED-WINDOW counter per key, not a token bucket. The property
-// password protection needs is crude — "no key gets more than N attempts
-// per window" — and a window counter delivers it in twenty lines with one
-// knob, N, which is why the two limits below are two instances of it. Its known wart (a burst straddling the window boundary can see up
-// to 2N) is harmless at these numbers: twenty guesses per ten minutes stops
-// no customer and every dictionary.
+// password protection needs is crude — "no key gets more than N attempts per
+// window" — and a window counter delivers it with one knob, N, which is why
+// the two limits below are two keys of it. Its known wart (a burst straddling
+// the window boundary can see up to 2N) is harmless at these numbers: twenty
+// guesses per ten minutes stops no customer and every dictionary.
 //
-// In-memory and per-process, deliberately. One API process serves this shop
-// (the compose stack runs a single replica), so a shared store would be
-// paying Redis prices for a constraint we do not have. The comment is the
-// contract: horizontal scaling multiplies the limit by the replica count,
-// and THAT is when this moves to storage.
-//
-// `now` is injectable for the same reason domain.Price takes a clock: the
-// "trips and recovers" test would otherwise have to actually wait ten
-// minutes.
-type rateLimiter struct {
-	mu      sync.Mutex
-	windows map[string]*window
-	limit   int
-	span    time.Duration
-	now     func() time.Time
-}
-
-type window struct {
-	start time.Time
-	count int
-}
-
+// The counts live in Postgres (decision #122, PLAN_KUBERNETES K5). Until
+// 2026-12 they lived in a map in this process, and the comment here said:
+// "horizontal scaling multiplies the limit by the replica count, and THAT is
+// when this moves to storage." Measured in the cluster with two Pods: 20
+// wrong passwords for one account, 10 to each Pod, not one refused. Now
+// every process adds to the same row (store.CountAttempt), and the window
+// runs on the database's clock, the same for all of them.
 const (
 	attemptWindow = 10 * time.Minute
 
@@ -54,49 +37,6 @@ const (
 	attemptsPerAddress = 100
 )
 
-func newRateLimiter(limit int) *rateLimiter {
-	return &rateLimiter{
-		windows: make(map[string]*window),
-		limit:   limit,
-		span:    attemptWindow,
-		now:     time.Now,
-	}
-}
-
-// allow records an attempt for key and says whether it is within the limit.
-// Attempts are counted whether or not they later succeed — the limiter runs
-// BEFORE the password check on purpose, so it also bounds the bcrypt work
-// an attacker can make this CPU do.
-func (rl *rateLimiter) allow(key string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	now := rl.now()
-	w, ok := rl.windows[key]
-	if !ok || now.Sub(w.start) >= rl.span {
-		// A stale window recovers by being replaced — this is the "recovers"
-		// half of the test. Expired entries for keys never seen again are
-		// swept below rather than leaking forever.
-		rl.windows[key] = &window{start: now, count: 1}
-		rl.sweep(now)
-		return true
-	}
-	w.count++
-	return w.count <= rl.limit
-}
-
-// sweep drops expired windows. Called opportunistically from allow (already
-// under the lock, already rare) instead of from a background goroutine —
-// a janitor goroutine is a lifecycle to manage for a map that a busy day
-// grows to a few hundred entries.
-func (rl *rateLimiter) sweep(now time.Time) {
-	for key, w := range rl.windows {
-		if now.Sub(w.start) >= rl.span {
-			delete(rl.windows, key)
-		}
-	}
-}
-
 // allowAttempt is the one question the anonymous email-taking endpoints ask:
 // may this visitor try this email now? Two budgets answer, because there are
 // two ways to guess:
@@ -109,11 +49,47 @@ func (rl *rateLimiter) sweep(now time.Time) {
 //   - ONE password on MANY accounts. Every account is a fresh pair, so the
 //     first budget never notices. The second counts the address alone.
 //
-// The address is asked FIRST, and && stops there when it says no. The order
-// matters: the pair's key contains text the caller invents, so every made-up
-// email is one more map entry. Asked this way round, one address can create
-// at most attemptsPerAddress of them per window.
-func (s *Server) allowAttempt(r *http.Request, email string) bool {
+// The address is asked FIRST, and the account is not counted once it says
+// no. The order matters: the pair's key contains text the caller invents, so
+// every made-up email is one more row. Asked this way round, one address can
+// create at most attemptsPerAddress of them per window.
+//
+// Attempts are counted whether or not they later succeed — the limiter runs
+// BEFORE the password check on purpose, so it also bounds the bcrypt work an
+// attacker can make this CPU do.
+//
+// An error means the count is unknown. The caller answers 500 rather than
+// guess: allowing would open the door the limiter exists to close, and
+// refusing would blame the visitor for the database. Every one of these
+// endpoints needs the database next anyway.
+func (s *Server) allowAttempt(r *http.Request, email string) (bool, error) {
 	addr := addrBucket(s.clientAddr(r))
-	return s.addressLimiter.allow(addr) && s.accountLimiter.allow(addr+"|"+email)
+
+	n, err := s.store.CountAttempt(r.Context(), "address|"+addr, attemptWindow)
+	if err != nil || n > attemptsPerAddress {
+		return false, err
+	}
+	n, err = s.store.CountAttempt(r.Context(), "account|"+addr+"|"+email, attemptWindow)
+	if err != nil {
+		return false, err
+	}
+	return n <= attemptsPerAccount, nil
+}
+
+// refuseAttempt answers for a failed allowAttempt, and says whether it did:
+// 500 if the count is unknown, 429 if the budget is spent. The three
+// endpoints that ask must answer these two cases alike, so they share it.
+func (s *Server) refuseAttempt(w http.ResponseWriter, r *http.Request, email string) bool {
+	allowed, err := s.allowAttempt(r, email)
+	switch {
+	case err != nil:
+		s.log.Error("counting an attempt", "error", err)
+		s.respondError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return true
+	case !allowed:
+		s.respondError(w, http.StatusTooManyRequests, "too_many_attempts",
+			"too many attempts — try again later")
+		return true
+	}
+	return false
 }

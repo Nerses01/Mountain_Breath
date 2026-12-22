@@ -1,66 +1,71 @@
-package api
+package api_test
 
 import (
+	"errors"
 	"fmt"
-	"net/http/httptest"
+	"net/http"
+	"strings"
 	"testing"
-	"time"
 )
 
-// White-box on purpose (package api, not api_test): the limiter's clock is
-// an unexported field, and injecting it through the public surface would
-// mean shipping a test knob in Options. The "trips" half is also covered
-// black-box through the login handler; THIS test owns "recovers", because
-// recovery is ten minutes long on a real clock.
-func TestRateLimiter(t *testing.T) {
-	now := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
-	rl := newRateLimiter(attemptsPerAccount)
-	rl.now = func() time.Time { return now }
+// The limiter's policy, through real requests. Counting itself, windows
+// starting over and simultaneous attempts are the store's promises
+// (store.TestCountAttempt, decision #122). These are the API's: which keys it
+// counts, in which order, and what it answers when it cannot count.
 
-	for i := 1; i <= rl.limit; i++ {
-		if !rl.allow("ip|a@x") {
-			t.Fatalf("attempt %d refused within the limit", i)
+// attemptsPerAddress in ratelimit.go: one address, all accounts together.
+const addressBudget = 100
+
+// The limiter's keys contain an email the caller invents, so a flood of
+// made-up ones must not grow the table without end. This pins the ORDER of
+// the two checks in allowAttempt: swap them and the limit still answers 429,
+// while the table keeps a row for every invented email.
+func TestAllowAttempt_AFloodStoresAtMostTheAddressBudget(t *testing.T) {
+	fake := newFakeStore()
+	srv := newTestServer(fake)
+
+	var last int
+	for i := range 10 * addressBudget {
+		last = postFrom(srv, strangerPeer, "", "/api/v1/auth/login",
+			fmt.Sprintf(`{"email": "invented%d@test.local", "password": "guess"}`, i))
+	}
+	if last != http.StatusTooManyRequests {
+		t.Errorf("guess %d = %d, want 429", 10*addressBudget, last)
+	}
+
+	accounts := 0
+	for key := range fake.attempts {
+		if strings.HasPrefix(key, "account|") {
+			accounts++
 		}
 	}
-	if rl.allow("ip|a@x") {
-		t.Error("attempt over the limit allowed")
-	}
-
-	// Another key is another budget — the neighbour is not locked out.
-	if !rl.allow("ip|b@x") {
-		t.Error("a different key shares the exhausted budget")
-	}
-
-	// The window passes; the same key recovers.
-	now = now.Add(rl.span)
-	if !rl.allow("ip|a@x") {
-		t.Error("key did not recover after the window")
-	}
-
-	// The sweep dropped the expired stranger too, not just the caller's key.
-	rl.mu.Lock()
-	_, stillThere := rl.windows["ip|b@x"]
-	rl.mu.Unlock()
-	if stillThere {
-		t.Error("expired window survived the sweep")
+	if accounts != addressBudget {
+		t.Errorf("%d account keys stored, want %d", accounts, addressBudget)
 	}
 }
 
-// The limiter's own memory is a resource too. Its keys contain an email the
-// caller invents, so a flood of made-up ones must not grow the map without
-// end. This pins the ORDER of the two checks in allowAttempt: swap them and
-// the limit still answers 429, while the map keeps every key.
-func TestAllowAttempt_AFloodDoesNotGrowTheMap(t *testing.T) {
-	s := &Server{
-		accountLimiter: newRateLimiter(attemptsPerAccount),
-		addressLimiter: newRateLimiter(attemptsPerAddress),
+// When the count cannot be had, every endpoint that asks answers 500. Going
+// on would answer 401 or 204 instead, so the status also proves they stop.
+// Allowing would open the door the limiter exists to close; 429 would blame
+// the visitor for the database.
+func TestAllowAttempt_UnknownCountAnswers500(t *testing.T) {
+	endpoints := []struct{ path, body string }{
+		{"/api/v1/auth/login", `{"email": "a@test.local", "password": "guess"}`},
+		{"/api/v1/auth/forgot-password", `{"email": "a@test.local"}`},
+		{"/api/v1/newsletter/subscribe", `{"email": "a@test.local"}`},
 	}
-	r := httptest.NewRequest("POST", "/", nil) // RemoteAddr is a fixed test address
+	for _, e := range endpoints {
+		t.Run(e.path, func(t *testing.T) {
+			fake := newFakeStore()
+			fake.attemptErr = errors.New("connection refused")
+			rec := doRequest(newTestServer(fake), http.MethodPost, e.path, e.body, nil)
 
-	for i := 0; i < 10*attemptsPerAddress; i++ {
-		s.allowAttempt(r, fmt.Sprintf("invented%d@x", i))
-	}
-	if got := len(s.accountLimiter.windows); got != attemptsPerAddress {
-		t.Errorf("%d keys remembered, want %d", got, attemptsPerAddress)
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500", rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), `"internal_error"`) {
+				t.Errorf("body = %s, want the internal_error envelope", rec.Body.String())
+			}
+		})
 	}
 }

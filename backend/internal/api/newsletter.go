@@ -46,9 +46,7 @@ func (s *Server) handleNewsletterSubscribe(w http.ResponseWriter, r *http.Reques
 		s.respondValidationError(w, map[string]string{"email": domain.ValidationEmailFormat})
 		return
 	}
-	if !s.allowAttempt(r, email) {
-		s.respondError(w, http.StatusTooManyRequests, "too_many_attempts",
-			"too many attempts — try again later")
+	if s.refuseAttempt(w, r, email) {
 		return
 	}
 
