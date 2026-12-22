@@ -270,6 +270,11 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.DEPLOY_ENABLED == 'true'
     needs: [images]
     runs-on: ubuntu-latest
+    # The job's own token, handed to the server to pull the images (#121).
+    # Naming permissions here sets every scope not listed to none.
+    permissions:
+      contents: read # actions/checkout
+      packages: read # pull from ghcr.io
     steps:
       # 1. Checkout the code on the GitHub Runner
       - name: Checkout repository
@@ -359,9 +364,17 @@ jobs:
               exit 1
             fi
 
-            # Login to GHCR on the VPS
-            echo "${{ secrets.GH_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            
+            # Decision #121: log in with this job's own GITHUB_TOKEN. GitHub
+            # makes a new one for every run and it dies when the job ends, so
+            # nothing expires between deploys (a personal token did, unnoticed
+            # until the first deploy after it, which failed here). Logging out
+            # when the script ends, on success or failure, means the server
+            # keeps no registry credential, not even a dead one. The `||`
+            # matters: set -e still holds inside the trap, so a failed logout
+            # would mark a good deploy as failed.
+            trap 'docker logout ghcr.io >/dev/null || echo "warning: docker logout failed"' EXIT
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
             # Pull the new images and start them. No reload step needed for
             # the tunnel: its routing lives in the Cloudflare dashboard, and
             # `up -d` recreates any service whose image changed.

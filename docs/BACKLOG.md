@@ -237,6 +237,14 @@ reason wrong before it gets built.
       was the same door for anyone knowing one customer's address. Each
       now gets 20 in any 24 hours, counted in Postgres; order mail keeps
       the rest.
+- [x] **The deploy failed at `docker login`** — 2026-12-22, the merge of
+      PR #11: the `GH_PAT` token had expired, unnoticed for three months.
+      The old containers kept serving. Fixed the same day (decision #121):
+      the job pulls with its own `GITHUB_TOKEN`. Delete the `GH_PAT`
+      secret once a deploy has passed without it.
+- [ ] **A failed deploy leaves new files beside old images**: the copy step
+      runs before the login and pull, so a failure after it leaves the new
+      Compose file with the old images, and a manual `up` there breaks.
 - [ ] **Registration has no limit at all**: each call costs the shop a
       bcrypt hash and a user row. `allowAttempt` (#112) fits as it is.
 - [ ] **Auth hardening batch**: security headers — decide the home now
