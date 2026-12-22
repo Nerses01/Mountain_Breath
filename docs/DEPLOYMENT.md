@@ -239,6 +239,21 @@ schema forward if the images are newer than the archive:
 bash deploy/restore.sh --real /opt/backups/mb_<stamp>.dump   # asks you to type the database name
 ```
 
+**Daily cleanup** (PLAN_KUBERNETES K6). Expired sessions and spent
+password-reset links are never read again, and nothing deleted them
+before `api cleanup`. A second timer runs it at 04:00 in a one-off
+container of the api image (`docker compose run`), installed the same way:
+
+```bash
+sed "s/^User=.*/User=$USER/; s/^Group=.*/Group=$(id -gn)/" /opt/mountain-breath/deploy/systemd/mb-cleanup.service \
+  | sudo tee /etc/systemd/system/mb-cleanup.service > /dev/null
+sudo cp /opt/mountain-breath/deploy/systemd/mb-cleanup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mb-cleanup.timer
+sudo systemctl start mb-cleanup.service      # once now: the first run deletes everything since launch
+journalctl -u mb-cleanup -n 5                # "cleanup done expired_sessions=… spent_reset_tokens=…"
+```
+
 ### 7b. Off-machine copies (Cloudflare R2)
 
 Two copies on one disk are one copy. R2 is S3-compatible object storage
@@ -325,5 +340,6 @@ docker compose -f deploy/docker-compose.prod.yml up -d \
 | Manual deploy | log in first (step 4b), then `git pull && docker compose -f deploy/docker-compose.prod.yml pull && docker compose -f deploy/docker-compose.prod.yml run --rm -T migrate && docker compose -f deploy/docker-compose.prod.yml up -d` (migrate first: decision #117) |
 | Backup now | `bash deploy/backup.sh` (the timer does this nightly at 03:30) |
 | Backup status | `systemctl list-timers mb-backup.timer` · `journalctl -u mb-backup --since yesterday` |
+| Cleanup status | `systemctl list-timers mb-cleanup.timer` · `journalctl -u mb-cleanup --since yesterday` |
 | Prove a backup restores | `bash deploy/restore.sh --drill latest` |
 | Restore for real (disaster) | `bash deploy/restore.sh --real /opt/backups/mb_<stamp>.dump` — step 7 |

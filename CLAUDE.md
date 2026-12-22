@@ -68,12 +68,17 @@ docker compose -f deploy/docker-compose.yml up --build
 
 # Kubernetes learning track (docs/PLAN_KUBERNETES.md): local k3d cluster,
 # storefront at http://localhost:8088. Always pass the context explicitly.
-# Needs deploy/k8s/overlays/local/.env.secret (copy .env.secret.example).
+# Needs deploy/k8s/overlays/local/.env.secret (copy .env.secret.example),
+# .env.telegram beside it for Alertmanager (placeholders are fine), and helm.
 k3d cluster create --config deploy/k8s/k3d.yaml
 powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1        # every release: build, tag with the commit, import, apply, wait
 kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local   # manifests only, same version
 kubectl --context k3d-mountain-breath -n mountain-breath rollout undo deployment/api   # back to the version before
 kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025   # the cluster's mailbox, http://localhost:8025
+kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/grafana 13000:3000   # dashboards; Prometheus 19090:9090, Alertmanager 19093:9093
+# Lab ports stay in the 1xxxx range: 3001 and 9091 on this PC are SSH tunnels to production's Grafana and Prometheus.
+kubectl --context k3d-mountain-breath -n mountain-breath create job backup-now --from=cronjob/backup   # backup + restore drill now, not at 03:30
+kubectl --context k3d-mountain-breath -n mountain-breath logs job/backup-now --all-containers         # the dump, then "DRILL PASSED"
 k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```
 
@@ -117,6 +122,7 @@ cd frontend; npm run build                     # tsc -b (typecheck) + vite build
 cd backend
 migrate create -ext sql -dir migrations -seq add_something          # writes NNNNNN_*.up.sql + .down.sql
 go run ./cmd/api migrate                                            # apply all, with backend/.env; what Compose, CI and Kubernetes run (#116)
+go run ./cmd/api cleanup                                            # delete expired sessions and spent reset links; nightly by CronJob / systemd timer (#123)
 migrate -path migrations -database "$env:MB_DATABASE_URL" up        # the same through the CLI; forward-slash/relative paths on Windows
 migrate -path migrations -database "$env:MB_DATABASE_URL" down 1
 

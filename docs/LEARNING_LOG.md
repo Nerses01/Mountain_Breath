@@ -17,6 +17,118 @@ Template for an entry:
 
 ---
 
+## 2026-12-22 — K7: monitoring that understands Pods (decision #124)
+
+**Worked on:** Prometheus, Alertmanager and Grafana in the cluster, from the
+same rule, template and dashboard files Compose uses. Prometheus finds the
+API's Pods by asking the Kubernetes API. kube-state-metrics, installed with
+Helm, adds the cluster's own facts: restarts, failed Jobs. Measured first:
+with the API scaled to zero, the shop answered 502 and `APIDown` said
+`inactive`. Then all eight alerts fired on purpose.
+
+**Learned:**
+- *"Down" and "not there" are different answers.* `up == 0` asks about
+  targets that exist; a deleted Pod is no target, so the question had
+  nothing to be 0 and the rule stayed green over a dead shop. `absent()`
+  asks whether anything answered at all. A dashboard needs the same care:
+  `sum(up)` over nothing is "No data", `or vector(0)` makes it a red 0.
+- *A program's permissions are a list, and the default list is long.*
+  RBAC is an allow-list per identity: Prometheus may list and watch Pods,
+  in one namespace, and nothing else. The chart's defaults would have let
+  kube-state-metrics read every Secret, because listing a Secret returns
+  its contents.
+- *Hashed names connect a file to the Pods that read it.* A changed rule is
+  a new ConfigMap name, a changed Pod template, a rollout. Compose has no
+  such link, which is why production still runs the old rule until someone
+  restarts Prometheus.
+- *A missing secret should stop its user, and only its user.* Kubernetes
+  held Alertmanager in ContainerCreating with the reason, and started that
+  same Pod once the Secret existed. Making the Secret in Kustomize would
+  have failed the whole `apply` instead.
+- *Helm is a package manager for manifests.* A chart is a template folder,
+  values fill it in, and a release is one installed copy with a history.
+  `helm upgrade --install` with a pinned version is the idempotent form,
+  like `apply`.
+- *Check where a request is going before sending it.* A port-forward that
+  could not bind exited quietly, and my test requests went through an SSH
+  tunnel to production's Grafana. All were refused, but a check now sends
+  nothing until the forward says it is listening.
+
+**Questions / to revisit:**
+- Who alerts when Prometheus itself stops? (BACKLOG: a Watchdog to an
+  outside heartbeat.)
+- K8: NetworkPolicies, so only Prometheus can reach the `/metrics` ports.
+
+---
+
+## 2026-12-22 — K6: scheduled work and backups (decision #123)
+
+**Worked on:** a new verb, `api cleanup`, deletes expired sessions and
+spent reset links and exits. A CronJob runs it nightly in the cluster, and
+a systemd timer runs it on the laptop. A second CronJob dumps Postgres and
+archives the uploads onto a disk of its own, then restores the dump into a
+scratch database and compares counts with the live one. The first run was
+correct: 6 products, 264 orders, 10 users and schema 29 on both sides.
+
+**Learned:**
+- *A timer inside the server runs once per copy of the server.* With two
+  Pods, an in-process ticker would clean up twice. Scheduled work belongs
+  outside the replicas: a verb of the same binary, started by a scheduler
+  that exists exactly once. (Payments' planned ticker changes to match.)
+- *A scheduled job will run twice one day.* A missed start is retried, a
+  slow run can overlap the next one, and a Job retries a failed Pod. So the job
+  must be safe to repeat: a `DELETE … WHERE expired` run twice deletes
+  nothing the second time. `concurrencyPolicy: Forbid` keeps two runs from
+  overlapping; it does not make a single run safe to repeat.
+- *A backup you have not restored is a hope.* The drill runs after every
+  backup, as the container that starts only when the backup succeeded, and
+  its failure fails the Job.
+- *Init containers are sequence; containers are parallel.* Backup then
+  drill is an order, so the backup is the init container.
+- *The cluster's clock is UTC.* `timeZone: Asia/Yerevan` keeps "03:30"
+  meaning the shop's night, and the API server refuses a zone it does not
+  know (`Mars/Olympus_Mons` was rejected by a server-side dry run).
+- *`apply` reports what it sent, not what changed.* "configured" came back
+  for files that had not changed; `kubectl diff` is the question to ask.
+
+**Questions / to revisit:**
+- K7: a failed backup is silent until something watches the Job's status.
+- The lab's backups sit in the same cluster as the data. The off-machine
+  copy is production's: `rclone` to Cloudflare R2 (#103), not repeated here.
+
+---
+
+## 2026-12-22 — K5: two replicas that behave as one (decision #122)
+
+**Worked on:** the login limiter moved from each process's memory to
+Postgres (migration 29), the API runs as 2 to 4 Pods under an autoscaler, web
+as 2, each with a disruption budget, and the lab cluster has a second node.
+Measured first: with two Pods, 20 wrong passwords for one account went
+through, 10 to each Pod. After: the 11th is refused, whichever Pod answers.
+
+**Learned:**
+- *A mutex protects threads, not processes.* Two Pods are two address
+  spaces. State that must be shared goes where both can see it, and the
+  operation must be one step there: `INSERT … ON CONFLICT DO UPDATE …
+  RETURNING` is `fetch_add` for a row. Read-then-write gave fifty
+  simultaneous callers a highest count of 2.
+- *The database's clock is the one clock.* With `now()` in the statement,
+  two Pods cannot disagree about when a window started.
+- *Who the visitor is depends on the path.* The cluster rewrote my address
+  to the node's, differently on each node, so one visitor became two. A
+  limiter keyed by address is only as good as the address it is given.
+- *An autoscaler and a fixed `replicas` fight.* Whoever wrote last wins, so
+  the number belongs to one of them only.
+- *A disk belongs to a node.* The scheduler picked a node once, for each
+  disk's first Pod; from then on the Pods follow their disks. Both API Pods
+  sit where the uploads disk is, and Postgres where its data is.
+
+**Questions / to revisit:**
+- K8: a front door that passes on the visitor's address, so the limiter
+  sees the visitor and not the node.
+
+---
+
 ## 2026-12-22 — The deploy after PR #11 failed at login (decision #121)
 
 **Worked on:** PR #11 merged, every check green, and the deploy job stopped at

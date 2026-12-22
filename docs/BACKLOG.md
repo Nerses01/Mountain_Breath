@@ -245,17 +245,40 @@ reason wrong before it gets built.
 - [ ] **A failed deploy leaves new files beside old images**: the copy step
       runs before the login and pull, so a failure after it leaves the new
       Compose file with the old images, and a manual `up` there breaks.
+- [ ] **Third-party images on moving tags in production**: the deploy of
+      2026-12-22 recreated Postgres and the tunnel although their settings
+      had not changed, and left the pinned Prometheus, Grafana and
+      Alertmanager alone. So `postgres:17-alpine` and `cloudflared:latest`
+      most likely pointed at newer images, and the database restarted on a
+      version nobody chose. Pin exact versions and update on purpose.
+- [ ] **Production reloads no rule change** (P7 on the laptop): the deploy
+      copies `deploy/observability` and runs `up -d`, which leaves
+      Prometheus and Alertmanager on the files they started with. K7's
+      `APIDown` (`absent()`) waits there for a restart; harmless today,
+      because with one listed target it means the same. A `SIGHUP` to both
+      after `up -d` reloads them.
+- [ ] **Production Alertmanager 0.28 → 0.35**: `chat_id_file` (K7) makes
+      its config a plain file, and retires the rendered `configs:` block in
+      `docker-compose.prod.yml` with its chat-id half of the entrypoint guard.
+- [ ] **Who watches Prometheus?** A stopped Prometheus, or a laptop with no
+      power, pages nobody: every alert goes silent together. A `Watchdog`
+      alert that always fires, sent to an outside heartbeat service that
+      pages when it stops arriving.
 - [ ] **Registration has no limit at all**: each call costs the shop a
       bcrypt hash and a user row. `allowAttempt` (#112) fits as it is.
 - [ ] **Auth hardening batch**: security headers — decide the home now
-      that the edge is Cloudflare (edge rules vs nginx) — plus cleanup
-      jobs for expired `sessions` rows (verified to accumulate) and
-      spent reset tokens (P11). **HSTS** belongs to this item, not to a
-      dashboard toggle in passing: it would save the extra hop plain
-      http costs since 09-04, but `max-age` is a promise that is
-      painful to retract.
-- [ ] **Rate limiter to shared storage** — tripwire unchanged: the day
-      the API runs a second replica.
+      that the edge is Cloudflare (edge rules vs nginx). **HSTS** belongs
+      to this item, not to a dashboard toggle in passing: it would save
+      the extra hop plain http costs since 09-04, but `max-age` is a
+      promise that is painful to retract. *(Its other half, cleanup jobs
+      for expired `sessions` rows and spent reset tokens, was built in
+      K6 on 2026-12-22 (decision #123): `api cleanup`, daily. Live once
+      the next `master` deploy is out and `mb-cleanup.timer` is
+      installed on the laptop, DEPLOYMENT.md step 7.)*
+- [x] **Rate limiter to shared storage** — the tripwire fired in K5, the
+      day the API ran a second replica: 20 wrong passwords went through
+      where the limit is 10. Counted in Postgres since 2026-12-22
+      (decision #122), live with the next `master` deploy (migration 29).
 - [ ] **OpenAPI spec + generated TS client** — retire hand-maintained
       `types.ts`; the Postman collection is the seed of truth (P11).
 - [ ] **Prerender/SSR for meta** — now unblocked; JS-managed tags reach
@@ -326,11 +349,22 @@ happens, the question gets a session:
       and all Playwright tests pass against it; left: its Break-it
       answers. **K4 built** 2026-12-21 (decisions #119, #120): releases lose
       no requests, a frozen API is replaced in 38 s; left: its Break-it
-      answers. Next: K5.
+      answers. **K5 built** 2026-12-22 (decision #122): two to four API Pods
+      that share one login limit, a second node, an autoscaler; left: its
+      Break-it answers. **K6 built** 2026-12-22 (decision #123): `api
+      cleanup` on a schedule, and a nightly backup that restores itself
+      to prove it; left: its Break-it answers, and installing
+      `mb-cleanup.timer` on the laptop. **K7 built** 2026-12-22 (decision
+      #124): monitoring in the cluster that finds its Pods, kube-state-metrics
+      with Helm, and an `APIDown` that also sees an API that does not exist;
+      all eight alerts fired on purpose. Left: its Break-it answers. Next: K8.
 - [ ] **Memory limits in the production Compose file** (P9 there): one leak
       can still take down Postgres on the laptop. K4 measured the numbers
       for api, web and postgres; the observability services still need
-      measuring.
+      measuring. (K7, the same versions in the cluster, quiet, with 25
+      minutes of data: Prometheus 36 MiB, Grafana 82, Alertmanager 20; the
+      cluster's limits are 512, 384 and 128. Prometheus grows with what it
+      keeps, so measure it on the laptop, which holds weeks.)
 - [x] **A failed migration takes the production API down** (found
       2026-12-18 in K2, older than it): `docker compose up -d` removes the
       old API container before the `migrate` service runs. *Fixed

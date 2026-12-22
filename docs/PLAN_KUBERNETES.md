@@ -462,7 +462,7 @@ node; disruption budgets; why a volume belongs to one node.
 | Sessions, carts, orders | Postgres | Yes |
 | Overselling protection | Postgres row locks | Yes: they never cared which process asked |
 | Google sign-in state | The visitor's cookie | Yes |
-| **Rate limiter** | A `map` in memory | **No**: the limit multiplies by the replica count. BACKLOG §5's tripwire fires here |
+| **Rate limiter** | ~~A `map` in memory~~ Postgres, since K5 | ~~No: the limit multiplies by the replica count~~ Yes (decision #122) |
 | **Uploaded photos** | A disk | Only while both Pods are on one machine |
 
 The limiter's `std::mutex`-style lock protects threads in one process. Two
@@ -470,13 +470,61 @@ replicas are two processes, so the lock has to move to something both can
 see.
 
 **Build**
-- [ ] Limiter in Postgres: one `INSERT … ON CONFLICT DO UPDATE …
-      RETURNING`, which makes "add one and tell me the total" atomic. This
+- [x] *(2026-12-22, decision #122)* Limiter in Postgres: one `INSERT … ON
+      CONFLICT DO UPDATE … RETURNING` per budget, which makes "add one and
+      tell me the total" atomic. Migration 29, keys stored as SHA-256. This
       ships to the live shop as well.
-- [ ] Two replicas, a disruption budget, an HPA from 2 to 4.
-- [ ] The connection sum, written down: replicas × pool size must stay below
-      Postgres's 100.
-- [ ] A second k3d node, to watch scheduling happen.
+- [x] *(2026-12-22)* The API as 2 to 4 Pods (an HPA on CPU, 70 % of the
+      request), web as 2 spread over the nodes, a disruption budget for
+      each: at most one Pod sent away at a time.
+- [x] *(2026-12-22)* The connection sum, written down in
+      [api.yaml](../deploy/k8s/base/api.yaml) beside the HPA: 4 Pods + 1
+      during a release, × `MB_DB_MAX_CONNS` 10 = 50 of Postgres's 100.
+- [x] *(2026-12-22)* A second k3d node, an agent: [k3d.yaml](../deploy/k8s/k3d.yaml).
+      [release.ps1](../deploy/k8s/release.ps1) checks that every node got
+      the images.
+
+**Before and after** (dev PC, 20 wrong passwords for one account from one
+visitor, limit 10, two API Pods):
+
+| | Refused | Requests per Pod |
+|---|---|---|
+| K4's limiter, in each process's memory | **0 of 20** | 10 and 10 |
+| K5's limiter, in Postgres | 10 of 20, from the 11th on | 9 and 11 |
+
+Fifty simultaneous attempts on one key get the numbers 1 to 50, each once.
+Counted the other way, read and then write, the same fifty got a highest
+count of **2**: nearly every caller read 0 before anyone wrote.
+
+**Where things landed** on two nodes, without anyone saying where:
+
+| Node | Pods | Disks |
+|---|---|---|
+| server-0 | both API Pods, one web | uploads |
+| agent-0 | Postgres, one web, Mailpit | Postgres's data |
+
+The second node costs 148 MiB (both nodes together, idle, against one).
+
+**Seen on the way** (2026-12-22)
+- *Removing `replicas` from the file sets it to 1.* `kubectl diff` showed
+  `replicas: 2 → 1`: apply removes a field that was in the last applied
+  file, and the default comes back. The HPA then raises it to its minimum.
+- *One visitor, two names.* The first try of the "after" row refused only
+  from the 16th guess. On its way in, the cluster gives a request the
+  address of the node it passed through: `10.42.0.1` through one web Pod,
+  `10.42.0.0` through the other. So the limiter counted two visitors, 13
+  and 7 guesses. Production does not have this, because nginx believes
+  Cloudflare's `CF-Connecting-IP`; with that header sent, the limit held
+  at exactly 10. Without a front door that passes on the visitor's
+  address, every visitor through one node is one visitor (K1's finding),
+  and one visitor through two nodes is two. K8's front door and K10 must
+  answer this.
+- *An error is not an answer.* If the count cannot be had, the three
+  endpoints answer 500: allowing would open the door the limiter guards,
+  and 429 would blame the visitor for the database.
+- The autoscaler needs a minute after the cluster starts: until
+  metrics-server has measured, it logs "no metrics returned" and does
+  nothing.
 
 **Break it**
 - Delete one API Pod in the middle of a k6 run.
@@ -487,6 +535,15 @@ see.
 **Done when** ten wrong guesses spread over two Pods block the eleventh,
 `load/catalog-test.js` stays within its limits while a Pod dies, and the HPA
 goes up *and* comes back down.
+- ✅ *(2026-12-22)* The 11th guess refused, the guesses split 9 and 11
+  between the API Pods (with the visitor's address in `CF-Connecting-IP`,
+  as Cloudflare sends it; see "Seen on the way").
+- ✅ *(2026-12-22)* One API Pod deleted 40 s into `catalog-test.js`: 0 of
+  8,479 checks failed, p95 16.8 ms (limit 200).
+- ✅ *(2026-12-22)* The same run took the API above 70 % CPU, and the HPA
+  went to 3 Pods (11:33:16). Five and a half minutes later, the load gone
+  for five, it went back to 2 (11:38:46): the default stabilization window.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K6 — Scheduled work and backups
 
@@ -494,15 +551,45 @@ goes up *and* comes back down.
 will one day run twice, and that must be harmless.
 
 **Build**
-- [ ] `api cleanup`: deletes expired sessions and spent reset tokens (P10).
-      A CronJob runs it here; in Compose production, a systemd timer does.
-- [ ] Note in [PLAN_PAYMENTS.md](PLAN_PAYMENTS.md): its planned in-process
-      ticker would run once *per replica*. Expiring abandoned payments
-      should become another `api` subcommand on this same mechanism.
-- [ ] Backup CronJob: `pg_dump` plus the uploads. Today's `backup.sh` relies
-      on `docker compose exec`, so the idea carries over and the script does
-      not.
-- [ ] The restore drill, inside the cluster, into a scratch database.
+- [x] *(2026-12-22, decision #123)* `api cleanup`: deletes expired sessions
+      and spent reset tokens (P10), says how many, and exits. A CronJob
+      runs it here ([cleanup.yaml](../deploy/k8s/base/cleanup.yaml)); in
+      Compose production, [mb-cleanup.timer](../deploy/systemd/mb-cleanup.timer)
+      does, through `docker compose run --rm --no-deps api cleanup`
+      (DEPLOYMENT.md step 7).
+- [x] *(2026-12-22)* Note in [PLAN_PAYMENTS.md](PLAN_PAYMENTS.md) §2.4: its
+      planned in-process ticker would run once *per replica*. Expiring
+      abandoned payments should become another `api` verb on this same
+      mechanism.
+- [x] *(2026-12-22)* Backup CronJob ([backup.yaml](../deploy/k8s/base/backup.yaml)):
+      `pg_dump` plus the uploads, onto a disk of its own, by two short
+      scripts in [backup/](../deploy/k8s/base/backup/). The ideas of
+      `deploy/backup.sh` carry over; the script does not.
+- [x] *(2026-12-22)* The restore drill, inside the cluster, into a scratch
+      database: **after every backup**, as the container that runs once
+      the backup's init container has succeeded. A failed drill fails the
+      Job.
+
+**Where it runs.** The backup Pod mounts the uploads disk, so it runs on
+the node that holds it, and its own new disk was made there too. Nobody
+wrote a node name.
+
+**Seen on the way** (2026-12-22)
+- *A Job's template is frozen; a CronJob's is not.* The CronJob takes a
+  new image tag at every release, and only its next Job uses it: none of
+  the seed Job's K3/K4 trouble.
+- *`kubectl patch` changes the cluster, not the files.* Setting the cleanup
+  to every minute for the test was a patch; the next `apply` put `0 4 * *
+  *` back, because the file says so.
+- *"configured" is not "changed".* `apply` reported five objects as
+  configured with no file changed; `kubectl diff` showed nothing. The word
+  means a patch was sent.
+- *Cron times are UTC unless told otherwise.* k3s's controller runs in
+  UTC, so `30 3 * * *` alone would be 07:30 in Yerevan. `timeZone` fixes
+  it, and the API server refuses a zone it does not know.
+- *The laptop's half was rehearsed against the production Compose file*,
+  in a throwaway project: `cleanup done expired_sessions=1`, then 0 on the
+  second run, nothing left behind.
 
 **Break it**
 - Make the backup fail. Does anything tell you? (Not until K7.)
@@ -510,6 +597,14 @@ will one day run twice, and that must be harmless.
 
 **Done when** an expired session disappears on schedule, and a dump made by
 the CronJob passes the restore drill with matching row counts.
+- ✅ *(2026-12-22)* With the schedule set to every minute, the CronJob made
+  a Job at 12:01:00 by itself: `expired_sessions=1 spent_reset_tokens=2`,
+  and the 7 live sessions untouched.
+- ✅ *(2026-12-22)* A backup from the CronJob's template, in 9 s: restored
+  6 products, 264 orders, 10 users, schema 29, the same as live; the
+  uploads archive reads back 1 file of 1. A second run found the uploads
+  unchanged and wrote no new archive; its drill passed too.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K7 — Monitoring that understands Pods
 
@@ -518,23 +613,102 @@ because Prometheus must *ask* the cluster which Pods exist; the difference
 between "a target is down" and "there is no target".
 
 **Build**
-- [ ] Prometheus with Pod discovery and the smallest set of permissions that
-      works; Alertmanager and Grafana from the files we already have.
-- [ ] kube-state-metrics, installed with Helm: the one time we use it, and a
-      source for "Pod restarted" and "Job failed" alerts. The second replaces
-      `backup.sh` paging for itself.
-- [ ] Telegram token as a Secret, config with a hashed name (P7, P8).
-- [ ] Dashboard panels that sum across Pods.
+- [x] *(2026-12-22, decision #124)* Prometheus with Pod discovery
+      ([monitoring/prometheus.yml](../deploy/k8s/base/monitoring/prometheus.yml))
+      and the smallest set of permissions that works: a Role in this
+      namespace allowing `list` and `watch` on Pods, nothing else
+      ([prometheus.yaml](../deploy/k8s/base/prometheus.yaml)). Alertmanager
+      and Grafana from the files we already have: `deploy/observability`
+      got a kustomization.yaml that offers its files as ConfigMaps, so the
+      cluster and Compose read one copy of the rules, the Telegram message
+      and the dashboard.
+- [x] *(2026-12-22)* kube-state-metrics, installed with Helm by
+      `release.ps1` ([values](../deploy/k8s/kube-state-metrics.values.yaml),
+      chart 9.2.0 pinned): one namespace, a Role, and six of the chart's 28
+      default collectors. The default list includes `secrets`, and the right
+      to list Secrets is the right to read them. It feeds `PodRestarting`,
+      `BackupFailed`, and `ScheduledJobFailed` for the cleanup
+      ([cluster-alerts.yml](../deploy/k8s/base/monitoring/cluster-alerts.yml)),
+      and `KubeStateMetricsDown` watches it.
+- [x] *(2026-12-22)* Telegram token **and chat id** as a Secret, made by
+      `release.ps1` from the git-ignored `overlays/local/.env.telegram`, not
+      by Kustomize: a missing file would stop the whole `apply`, and P8 is
+      about stopping one Pod. Alertmanager 0.35 in the cluster (production:
+      0.28), because it reads the chat id from a file too, so its config is
+      a plain file in Git. Every config has a hashed name (P7).
+- [x] *(2026-12-22)* Dashboard panels that sum across Pods: the DB pool
+      summed, as Postgres counts it; orders as `sum(increase(…[$__range]))`,
+      not a per-process counter that restarts at 0 with every release;
+      goroutines one line per instance, named by Pod; and a new "API
+      instances answering" panel, `sum(up) or vector(0)`, which says a red 0
+      where it would have said "No data".
+
+**Where it runs.** Prometheus, Grafana and kube-state-metrics on whichever
+node had room; Prometheus's 2 GiB disk was made on the node of its first
+Pod (K5's rule again). Grafana keeps nothing: it is read-only, with
+anonymous viewers and no login, so it has no password to keep. Reached with
+`kubectl port-forward` on 13000 (Grafana), 19090 (Prometheus) and 19093
+(Alertmanager).
+
+**Seen on the way** (2026-12-22)
+- *A port-forward that cannot bind fails quietly, and the port may already
+  be a tunnel to production.* The first Grafana check went to 3001, where an
+  SSH tunnel to the laptop's Grafana was listening. `kubectl port-forward`
+  exited, its error went nowhere, and six requests reached production: two
+  of them a failed `admin` login, all refused, nothing changed. The lab's
+  ports are now in the 1xxxx range, and a check sends nothing until the
+  port-forward says "Forwarding from".
+- *A range function keeps seeing a series after its source is gone.* With
+  kube-state-metrics stopped, `PodRestarting` kept firing: `increase(…[15m])`
+  still had the samples from before. An instant query (`up == 0`) loses
+  them at once.
+- *An alert's `for` must outlast the gap between runs.* With the backup
+  scheduled every minute for the drill, `BackupFailed` went pending and back
+  every minute: the next run started 20 s after the failure, and a running
+  backup is not a failed one. On the real daily schedule it fired after 61 s.
+- *P8, both halves.* Without the Secret: `MountVolume.SetUp failed for
+  volume "telegram" : secret "telegram" not found`, only on Alertmanager.
+  With it: the same Pod started by itself, no restart and nothing deleted,
+  as soon as its image was pulled.
+- *Even the Pods' identity is a permission.* `kubectl auth can-i` as each
+  account: `prometheus` may list Pods only; `kube-state-metrics` its six
+  kinds; the `default` account every other Pod uses may do nothing.
 
 **Break it**
 - Scale the API to zero. **`APIDown` stays silent.** The rule is `up == 0`,
   but a Pod that no longer exists has no `up` at all. The rule needs
   `absent()`. A green dashboard over a missing service is the lesson of this
   phase.
+  *Measured 2026-12-22:* with `up == 0`, 105 s at zero Pods: the shop
+  answered 502, no `up` series existed, and the rule said `inactive`,
+  health `ok`. With `absent(up{job="mountain-breath-api"} == 1)`, the same
+  outage was pending at the first evaluation and firing 60 s later.
 
 **Done when** all the existing alerts plus `PodRestarting` and
 `BackupFailed` have each been triggered on purpose and seen in Alertmanager,
 and a config change reaches its Pod with no manual step.
+- ✅ *(2026-12-22)* All eight fired on purpose and were in Alertmanager:
+
+  | Alert | How | Firing |
+  |---|---|---|
+  | APIDown | API scaled to zero | 12:34:15 |
+  | PodRestarting | `crictl stop` on an API container | 12:37:37 |
+  | BackupFailed, ScheduledJobFailed | both CronJobs' commands replaced by a failing one | 12:39:39, 12:39:54 |
+  | DBPoolSaturated | 30 users on the catalog while a loop locked `products` 0.8 s at a time: 1.4 s/s of waiting per Pod | 12:42:27 |
+  | HighErrorRate | the limiter's table renamed: logins answered 500, 0.9/s | 12:43:12 |
+  | KubeStateMetricsDown | kube-state-metrics scaled to zero | 12:47:02 |
+  | SlowRequests | the same lock: p95 1.5 to 2.4 s | 12:47:17 |
+
+  A backup and a cleanup started by hand resolved theirs 16 and 31 s after
+  they finished; the backup's restore drill passed under the lock. Sending
+  to Telegram failed with 404, as it should with the placeholder token.
+- ✅ *(2026-12-22)* A config change reached its Pods with no manual step:
+  the new `APIDown` rule, a template and a dashboard became three new
+  ConfigMap names, and `apply -k` alone replaced Prometheus, Alertmanager
+  and Grafana. Prometheus loaded the new rule. (In Compose production, the
+  same change waits for someone to restart Prometheus: BACKLOG.)
+- ⏳ *Yours:* the Break-it answers, and, if you want the lab on your phone,
+  the real values in `.env.telegram`.
 
 ### K8 — Lock it down, and a modern front door
 
