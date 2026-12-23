@@ -37,10 +37,23 @@ spec:
         # its own number instead; fsGroup makes the emptyDir that group's.
         runAsGroup: 472
         fsGroup: 472
+        seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
       containers:
         - name: grafana
           image: grafana/grafana:12.0.0 # production's version (docker-compose.prod.yml)
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           env:
+            # No calls home: neither usage reports nor update checks. The
+            # network policies (K8) give it no way out anyway, and these
+            # keep its log free of the failed attempts.
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
             # Grafana reads any setting from GF_<SECTION>_<KEY>.
             - name: GF_AUTH_ANONYMOUS_ENABLED
               value: "true"

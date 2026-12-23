@@ -1,7 +1,7 @@
 # Catches every mail the shop sends, so none leaves this PC
 # (PLAN_KUBERNETES K3). Local overlay only. To read the mail, at
-# http://localhost:8025 while this runs:
-#   kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025
+# http://localhost:18025 while this runs (8025 is the dev stack's Mailpit):
+#   kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 18025:8025
 #
 # No volume: a restart empties the mailbox, which is fine for test mail.
 apiVersion: apps/v1
@@ -22,9 +22,20 @@ spec:
         app.kubernetes.io/name: mailpit
         app.kubernetes.io/part-of: mountain-breath
     spec:
+      # The "restricted" standard (base/namespace.yaml). The image would run
+      # as root; it needs nothing of root's: its ports are above 1024 and it
+      # keeps its mail in /tmp.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534 # nobody
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: mailpit
           image: axllent/mailpit:v1.35.1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - name: smtp
               containerPort: 1025

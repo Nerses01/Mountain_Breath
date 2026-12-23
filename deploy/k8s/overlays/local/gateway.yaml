@@ -1,0 +1,29 @@
+# The door of the local cluster (PLAN_KUBERNETES K8): one Gateway, served by
+# the Traefik that k3s ships. Browser → this PC's 8088 → port 80 of the
+# server node → k3s's ServiceLB → Traefik → the route in base/routes.yaml →
+# nginx.
+#
+# Here and not in the base, because a door belongs to its environment:
+# production would have its own hostname, and on the internet a certificate.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: front-door
+  labels:
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  # "traefik": the class the chart creates, whose controller is Traefik
+  # (deploy/k8s/traefik-config.yaml turns its Gateway support on).
+  gatewayClassName: traefik
+  listeners:
+    - name: http
+      protocol: HTTP
+      # The port TRAEFIK listens on, inside its own Pod: its entrypoint
+      # "web" is :8000, and its Service maps 80 to it. Traefik matches a
+      # listener to an entrypoint by this number. Port 80 here would match
+      # none, and the Gateway would never be ready.
+      port: 8000
+      # Routes from this namespace only (the default, written out).
+      allowedRoutes:
+        namespaces:
+          from: Same

@@ -33,8 +33,12 @@ spec:
         runAsUser: 65534 # nobody, as the image's own USER line says
         runAsGroup: 65534
         fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
       containers:
         - name: alertmanager
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           # Newer than production's 0.28.1: 0.35 reads the chat id from a
           # file (chat_id_file), so the config needs nothing filled in.
           image: prom/alertmanager:v0.35.1

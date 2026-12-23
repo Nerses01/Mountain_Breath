@@ -50,14 +50,29 @@ kubeAPI:
   hostIP: 127.0.0.1
   hostPort: "6445"
 
-# Browser → this PC's 8088 → the node container's 30080, the NodePort that
-# deploy/k8s/overlays/local asks for. Also bound to this PC only. `:direct`
-# publishes the port on the node container itself; k3d's default would
-# route it through the load balancer disabled below, and refuse.
+# Browser → this PC's 8088 → port 80 of the server node's container. There
+# k3s's ServiceLB answers: for every Service of type LoadBalancer, here
+# Traefik's, it holds that Service's ports on every node and passes what
+# arrives to it. Traefik then serves the shop's Gateway (K8). Until K8 this
+# went to a NodePort of nginx's own, with no door in between.
+#
+# Bound to this PC only. `:direct` publishes the port on the node container
+# itself; k3d's default would route it through the load balancer disabled
+# below, and refuse.
 ports:
-  - port: 127.0.0.1:8088:30080
+  - port: 127.0.0.1:8088:80
     nodeFilters:
       - server:0:direct
+
+# Copied into the server node before k3s starts. Into its manifests folder,
+# which k3s applies at start: the setting that turns on Traefik's Gateway
+# support, so that its first start already has it. The path is relative to
+# this file.
+files:
+  - source: traefik-config.yaml
+    destination: /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+    nodeFilters:
+      - server:*
 
 options:
   k3d:
@@ -67,14 +82,9 @@ options:
     # with several servers. With one, it is a hop with nothing to balance,
     # and one container = one node is easier to reason about.
     disableLoadbalancer: true
-  k3s:
-    extraArgs:
-      # k3s ships Traefik as an Ingress controller. Nothing here uses it
-      # before K8, and a cluster running only what we put in it is one we
-      # can explain. K8 brings a front door back, through the Gateway API.
-      - arg: --disable=traefik
-        nodeFilters:
-          - server:*
+  # k3s ships Traefik, as an Ingress controller. K1 to K7 switched it off
+  # (--disable=traefik), so that the cluster ran only what we put in it. K8
+  # turns it back on as the shop's front door, through the Gateway API.
   kubeconfig:
     updateDefaultKubeconfig: true
     switchCurrentContext: true

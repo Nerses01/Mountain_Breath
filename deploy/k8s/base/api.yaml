@@ -57,8 +57,17 @@ spec:
       # With fsGroup, the kubelet gives the volume's files to this group and
       # adds it to the process, before the containers start. In Compose the
       # image's own /uploads folder did that job (backend/Dockerfile).
+      #
+      # The rest is the "restricted" standard (namespace.yaml), written out:
+      # never root, and the runtime's default list of allowed system calls.
+      # The uid is the image's own (65532, distroless "nonroot"), as a number,
+      # so the kubelet can check "not root" without looking up a name.
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
         fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
       # From "please stop" to SIGKILL. It must hold the preStop sleep (5 s)
       # and then shutdownGrace in cmd/api/main.go (10 s).
       terminationGracePeriodSeconds: 30
@@ -75,6 +84,13 @@ spec:
           image: mountain-breath-api # the tag comes from the overlay
           imagePullPolicy: IfNotPresent
           args: [migrate] # args follow the image's ENTRYPOINT: /api migrate
+          # Per container, because Kubernetes has no Pod-wide form of these
+          # two: no privilege gained through setuid files (the kernel's
+          # no_new_privs), and none of the capabilities root's power is
+          # split into, kept.
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           # Requests are what the scheduler sets aside; limits are what the
           # kernel enforces. A process whose own memory goes over the limit
           # is killed (OOMKilled); file cache counts too, but the kernel
@@ -100,6 +116,7 @@ spec:
         - name: api
           image: mountain-breath-api
           imagePullPolicy: IfNotPresent # see web.yaml
+          securityContext: *restricted
           ports:
             - name: http
               containerPort: 8080

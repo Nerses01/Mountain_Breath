@@ -20,6 +20,18 @@ rm -f ./*.part # what a run that died halfway left behind
 # UTC, and the Z says so: the node's clock knows no time zone.
 stamp=$(date -u +%F_%H%M%SZ)
 
+# 0. Wait until Postgres answers, 15 tries at most. This Pod may start before
+# the network policy that lets it in reaches its node: on k3s, under a
+# second (PLAN_KUBERNETES K8). Failing at once does not help: the Job's retry
+# is a new Pod, with a new address, which meets the same second.
+tries=0
+until pg_isready --quiet --timeout=2; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 15 ] || { log "no answer from $PGHOST"; exit 1; }
+    sleep 1
+done
+[ "$tries" -eq 0 ] || log "postgres answered after $tries refused tries"
+
 # 1. The database. pg_dump comes from the same image as the server, so it is
 # never older than the server it reads, which pg_dump refuses.
 log "dumping $PGDATABASE from $PGHOST"

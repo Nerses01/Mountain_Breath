@@ -48,11 +48,19 @@ spec:
           # Never: a failed run gets a new Pod (counted by backoffLimit), not
           # a restart in the same one, so each try leaves its own log.
           restartPolicy: Never
+          securityContext: # the "restricted" standard, as in api.yaml
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile: { type: RuntimeDefault }
           containers:
             - name: cleanup
               image: mountain-breath-api # the tag comes from the overlay
               imagePullPolicy: IfNotPresent
               args: [cleanup]
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
               resources:
                 requests: { cpu: 10m, memory: 32Mi }
                 limits: { memory: 64Mi }

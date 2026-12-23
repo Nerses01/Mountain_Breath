@@ -63,6 +63,7 @@ spec:
             runAsUser: 65532
             runAsGroup: 65532
             fsGroup: 65532
+            seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
           # Init containers run one after another, each to the end, before
           # the containers start. So the drill runs only after a backup that
           # succeeded, and a failed drill fails the Job: the backup is not
@@ -72,6 +73,9 @@ spec:
               # pg_dump must not be older than the server: the same image.
               image: postgres:17-alpine
               command: [sh, /scripts/backup.sh]
+              securityContext: &restricted # see api.yaml
+                allowPrivilegeEscalation: false
+                capabilities: { drop: [ALL] }
               # Where Postgres is and who to be. libpq reads the PG*
               # variables, so the scripts name neither. User and database
               # come from Postgres's own ConfigMap, not from a copy here.
@@ -111,6 +115,7 @@ spec:
             - name: drill
               image: postgres:17-alpine
               command: [sh, /scripts/drill.sh]
+              securityContext: *restricted
               env: *pg-env
               resources: *backup-resources
               volumeMounts: *backup-mounts

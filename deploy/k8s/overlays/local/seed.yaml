@@ -21,6 +21,13 @@ spec:
         app.kubernetes.io/part-of: mountain-breath
     spec:
       restartPolicy: OnFailure # retry in the same Pod; a Job may not use Always
+      # The "restricted" standard (base/namespace.yaml), as the image's own
+      # postgres user. psql and wget need nothing of root's.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile: { type: RuntimeDefault }
       # The tables must exist first, and nothing orders this Job after the
       # API, so it waits. An API that is ready has migrated the database, and
       # its Service leads nowhere before that.
@@ -31,6 +38,9 @@ spec:
       initContainers:
         - name: wait-for-api
           image: postgres:17-alpine
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           command:
             - sh
             - -c
@@ -38,6 +48,7 @@ spec:
       containers:
         - name: seed
           image: postgres:17-alpine # for its psql
+          securityContext: *restricted
           # --single-transaction: all of the catalogue or none of it.
           # The file is MOUNTED, so its bytes reach psql untouched. Piping
           # it through PowerShell is what turned Armenian into mojibake

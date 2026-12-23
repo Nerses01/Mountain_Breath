@@ -12,6 +12,10 @@ resources:
   - postgres.yaml
   - api.yaml
   - web.yaml
+  # Who may talk to whom, and where requests go once through the door (K8).
+  # The door itself, the Gateway, is each overlay's.
+  - network-policies.yaml
+  - routes.yaml
   - cleanup.yaml
   - backup.yaml
   # Monitoring (K7). kube-state-metrics is not here: Helm installs it

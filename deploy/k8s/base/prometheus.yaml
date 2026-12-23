@@ -98,9 +98,13 @@ spec:
         runAsUser: 65534 # nobody, as the image's own USER line says
         runAsGroup: 65534
         fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
       containers:
         - name: prometheus
           image: prom/prometheus:v3.5.0 # production's version (docker-compose.prod.yml)
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus

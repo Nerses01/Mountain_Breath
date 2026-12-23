@@ -66,9 +66,23 @@ spec:
         app.kubernetes.io/name: postgres
         app.kubernetes.io/part-of: mountain-breath
     spec:
+      # The "restricted" standard (namespace.yaml). The image starts as root,
+      # makes the data folder the postgres user's, and then becomes that
+      # user (uid 70 in the alpine image). Started as uid 70 directly, it
+      # skips the first part: the data folder is a new subfolder (PGDATA
+      # below) that initdb creates itself, so it is uid 70's from the start.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
           image: postgres:17-alpine # the same as Compose
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           ports:
             - name: postgres
               containerPort: 5432

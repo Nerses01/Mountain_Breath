@@ -2,9 +2,26 @@
 # it, which gives three things: `kubectl get all -n mountain-breath` shows
 # only the shop, `kubectl delete namespace mountain-breath` removes all of
 # it at once, and in-cluster DNS names end in .mountain-breath.svc.
+#
+# Pod Security (K8): the API server refuses to create any Pod here that does
+# not meet the "restricted" standard, the strictest of the three (privileged,
+# baseline, restricted). Every container must run as a user other than root,
+# may not gain privileges (no setuid), drops every Linux capability, and is
+# filtered by the runtime's default seccomp profile: a list of the system
+# calls a container may make. The check happens when a Pod is created, so a
+# Deployment that breaks a rule is accepted, and its ReplicaSet then fails to
+# make Pods ("FailedCreate" in its events).
 apiVersion: v1
 kind: Namespace
 metadata:
   name: mountain-breath
   labels:
     app.kubernetes.io/part-of: mountain-breath
+    pod-security.kubernetes.io/enforce: restricted
+    # The rules as of this Kubernetes version. A k3s upgrade that adds a
+    # check then cannot start refusing Pods without anyone choosing it.
+    pod-security.kubernetes.io/enforce-version: v1.37
+    # ... while `warn` follows the newest rules and only prints, at every
+    # apply, what a future enforce-version would refuse.
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest

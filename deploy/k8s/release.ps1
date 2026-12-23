@@ -6,7 +6,7 @@
 # 1. Build both images, tagged with the commit they were built from.
 # 2. Copy them into every node of the cluster.
 # 3. Write that tag into overlays/local/release/ (git-ignored), and apply.
-# 4. Wait until every new Pod is ready.
+# 4. Wait until every new Pod is ready, and check that the door is open (K8).
 # 5. Monitoring (K7): the Telegram Secret, kube-state-metrics with Helm.
 #
 # If the new version never gets ready, the old one keeps serving, and the tag
@@ -92,6 +92,15 @@ $tag never got ready. If a version was running before, it still serves.
     exit 1
 }
 Write-Host "Running $tag"
+
+# The door (K8): Traefik marks the Gateway Programmed once it serves it. Right
+# after `k3d cluster create`, k3s is still installing Traefik, so this waits.
+# A warning, not a failure: the new version is fine, and the door does not
+# depend on it.
+kubectl --context $context -n mountain-breath wait gateway/front-door --for=condition=Programmed --timeout=180s
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "The Gateway is not open: kubectl --context $context -n mountain-breath describe gateway front-door"
+}
 
 # 5. Monitoring. Its images are pinned in the files, not tagged here.
 #
