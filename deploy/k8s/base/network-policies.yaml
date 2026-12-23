@@ -1,0 +1,210 @@
+# Who may talk to whom (PLAN_KUBERNETES K8). Without these, every Pod in the
+# cluster could reach every other: a stray Pod got "accepting connections"
+# from Postgres and read the API's and Prometheus's metrics (2026-12-22).
+#
+# How a NetworkPolicy works: it selects Pods (podSelector), and from the
+# moment one policy selects a Pod for a direction, incoming (Ingress) or
+# outgoing (Egress), everything in that direction is refused except what
+# some policy allows. Allowances add up across policies; nothing can deny
+# what another policy allows. The API server only stores these objects:
+# a controller in the network layer enforces them, here the kube-router
+# built into k3s. A cluster without one accepts them and enforces nothing.
+#
+# The design: deny everything both ways (the first policy). Then every arrow
+# inside the namespace is checked once, at the Pod that receives it, which
+# lists who may come in. Outgoing rules decide only what may leave the
+# namespace: DNS for everyone, the Kubernetes API for the two that read it,
+# the internet for the two that need it. `kubectl port-forward` is not
+# traffic between Pods and passes regardless: the kubelet connects inside
+# the Pod. Neither are the kubelet's own probes refused.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: mountain-breath
+spec:
+  podSelector: {} # every Pod in the namespace
+  policyTypes: [Ingress, Egress] # and no rules: nothing in, nothing out
+---
+# What every Pod may send. DNS first: without it no name resolves, and the
+# refusals would all look like "unknown host". Then anything inside this
+# namespace: whether it gets in is the receiver's policy to decide.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns-and-namespace
+  namespace: mountain-breath
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector: # one entry with both: CoreDNS's Pods in kube-system
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector: {} # without a namespaceSelector: this namespace
+---
+# The storefront: from the front door only (the Gateway, which Traefik in
+# kube-system serves).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: http # the Pod's port name, not the Service's
+---
+# The API: from nginx and from Prometheus. Out: the internet, for Google's
+# sign-in and a real mail server (SMTP on 465 or 587), but no private
+# address that way: inside the cluster, the rules above apply.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: http
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 465 }
+        - { protocol: TCP, port: 587 }
+---
+# The database: from the three that hold its password, and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: api # the migrate init container too: same Pod
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: backup
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cleanup
+      ports:
+        - port: postgres
+---
+# Prometheus: asked by Grafana. Out: the Kubernetes API, for discovery
+# (K7). The API server listens on 6443 on the nodes, and that is what the
+# policy sees: the Service address 10.43.0.1:443 is translated before.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - port: http
+  egress:
+    - ports: # no `to`: any address, on this port only
+        - { protocol: TCP, port: 6443 }
+---
+# Alertmanager: from Prometheus. Out: Telegram, on the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: http
+  egress:
+    # The same block as the API's: a YAML anchor (&name ... *name) cannot
+    # reach it, since each document between --- lines is read on its own.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+# kube-state-metrics (Helm, K7): scraped by Prometheus. Out: the Kubernetes
+# API, which it watches.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-state-metrics
+  namespace: mountain-breath
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: http
+  egress:
+    - ports:
+        - { protocol: TCP, port: 6443 }
+# Grafana has no policy of its own: nothing may reach it (it is opened with
+# port-forward), and it reaches only Prometheus, inside the namespace.

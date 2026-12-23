@@ -68,12 +68,27 @@ docker compose -f deploy/docker-compose.yml up --build
 
 # Kubernetes learning track (docs/PLAN_KUBERNETES.md): local k3d cluster,
 # storefront at http://localhost:8088. Always pass the context explicitly.
-# Needs deploy/k8s/overlays/local/.env.secret (copy .env.secret.example).
+# Since K9 Flux runs it, following the artifact CI publishes for each master
+# commit. Needs flux, sops (winget FluxCD.Flux, SecretsOPerationS.SOPS) and
+# the age private key in %APPDATA%\sops\age\keys.txt, which decrypts the
+# Secrets in deploy/k8s/overlays/local/flux-only/*.sops.yaml.
 k3d cluster create --config deploy/k8s/k3d.yaml
-powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1        # every release: build, tag with the commit, import, apply, wait
-kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local   # manifests only, same version
-kubectl --context k3d-mountain-breath -n mountain-breath rollout undo deployment/api   # back to the version before
-kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025   # the cluster's mailbox, http://localhost:8025
+powershell -ExecutionPolicy Bypass -File deploy/k8s/flux/install.ps1   # once per cluster: Flux, the key, the first release
+flux --context k3d-mountain-breath get all -A                          # what it holds, applied, and why not
+flux --context k3d-mountain-breath reconcile source oci mountain-breath   # look for a new master now, not in 2 min
+# Rollback: in deploy/k8s/flux/source.yaml set tag: latest to the last good
+# commit's SHA, then apply it; undo once master is fixed.
+kubectl --context k3d-mountain-breath apply -k deploy/k8s/flux
+# Trying a working tree instead of master: hands off first, back after.
+flux --context k3d-mountain-breath suspend kustomization shop
+powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1        # build, tag with the commit, import, apply, wait
+flux --context k3d-mountain-breath resume kustomization shop
+$env:EDITOR = 'code --wait'; sops edit deploy/k8s/overlays/local/flux-only/telegram.sops.yaml   # change a secret: decrypts into the editor, encrypts again on save
+kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 18025:8025   # the cluster's mailbox, http://localhost:18025 (8025 is the dev stack's)
+kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/grafana 13000:3000   # dashboards; Prometheus 19090:9090, Alertmanager 19093:9093
+# Lab ports stay in the 1xxxx range: 3001 and 9091 on this PC are SSH tunnels to production's Grafana and Prometheus.
+kubectl --context k3d-mountain-breath -n mountain-breath create job backup-now --from=cronjob/backup   # backup + restore drill now, not at 03:30
+kubectl --context k3d-mountain-breath -n mountain-breath logs job/backup-now --all-containers         # the dump, then "DRILL PASSED"
 k3d cluster delete mountain-breath                                     # always allowed; rebuild from files
 ```
 
@@ -117,6 +132,7 @@ cd frontend; npm run build                     # tsc -b (typecheck) + vite build
 cd backend
 migrate create -ext sql -dir migrations -seq add_something          # writes NNNNNN_*.up.sql + .down.sql
 go run ./cmd/api migrate                                            # apply all, with backend/.env; what Compose, CI and Kubernetes run (#116)
+go run ./cmd/api cleanup                                            # delete expired sessions and spent reset links; nightly by CronJob / systemd timer (#123)
 migrate -path migrations -database "$env:MB_DATABASE_URL" up        # the same through the CLI; forward-slash/relative paths on Windows
 migrate -path migrations -database "$env:MB_DATABASE_URL" down 1
 
@@ -217,8 +233,13 @@ New code comes with tests (rule #11).
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml): `backend` (vet, lint,
 build, `-race` tests) and `frontend` (lint, tests, typecheck+build) run on every
-push to `master`/`dev` and on PRs. The expensive `e2e` job runs only on PRs and
-`master`. Green `master` publishes `ghcr.io/nerses01/mountain-breath-{api,web}`
-images; the `deploy` job is dormant until the repo variable `DEPLOY_ENABLED` is
-`true` (Phase 9 is blocked on hosting — see
+push to `master`/`dev` and on PRs, and so does `manifests` (kubeconform on
+what Flux would apply, built by `flux build --dry-run`). The expensive `e2e`
+job runs only on PRs and `master`; `k8s-e2e` (a k3d cluster from
+`deploy/k8s`, then the same Playwright suite) only on PRs. Green `master`
+publishes `ghcr.io/nerses01/mountain-breath-{api,web}` images, then
+`manifests-publish` pushes that commit's manifests as the OCI artifact
+`mountain-breath-manifests:<sha>` and moves `latest`, which the lab's Flux
+follows (decision #127). The `deploy` job is dormant until the repo variable
+`DEPLOY_ENABLED` is `true` (Phase 9 is blocked on hosting — see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).

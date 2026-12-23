@@ -70,14 +70,14 @@ func TestMain(m *testing.M) {
 // makes generated ids predictable again.
 func resetDB(t *testing.T) {
 	t.Helper()
-	// promo_codes, newsletter_subscribers and mail_sends are listed
-	// explicitly: every other E7/E8/E9 table hangs off users, orders,
-	// products or promo_codes and is caught by CASCADE, but these three
-	// reference nothing here and would leak between tests.
+	// promo_codes, newsletter_subscribers, mail_sends and attempt_windows
+	// are listed explicitly: every other E7/E8/E9 table hangs off users,
+	// orders, products or promo_codes and is caught by CASCADE, but these
+	// four reference nothing here and would leak between tests.
 	_, err := testPool.Exec(context.Background(), `
 		TRUNCATE cart_items, order_items, orders, sessions, users,
 		         product_variants, products, categories, promo_codes,
-		         newsletter_subscribers, mail_sends
+		         newsletter_subscribers, mail_sends, attempt_windows
 		RESTART IDENTITY CASCADE`)
 	if err != nil {
 		t.Fatalf("resetting db: %v", err)

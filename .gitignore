@@ -26,8 +26,10 @@ playwright-report/
 .env
 .env.*
 !.env.example
-!.env.secret.example
 *.token
+# An age private key, should one ever be saved in here. Its place is
+# %APPDATA%\sops\age\keys.txt (.sops.yaml, decision #128).
+*.agekey
 deploy/backup.env
 
 # --- Kubernetes ---

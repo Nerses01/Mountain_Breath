@@ -1,0 +1,33 @@
+# Where the lab cluster gets the shop from (PLAN_KUBERNETES K9, decision
+# #127): the artifact CI pushes to GHCR for every green master commit,
+# beside the images it built. One artifact per commit, tagged with the
+# commit's SHA; "latest" is moved to the newest each time.
+#
+# Flux's source controller asks the registry every 2 minutes what "latest"
+# points at. When the answer changes it downloads the artifact, and the
+# Kustomization in shop.yaml applies it. Nobody connects to the cluster:
+# the cluster connects out, as the Cloudflare tunnel does (decision #100).
+#
+#   flux --context k3d-mountain-breath get sources oci        # which commit it holds
+#   flux --context k3d-mountain-breath reconcile source oci mountain-breath   # ask now
+#
+# ROLLBACK, the rehearsed step: replace `latest` below with the SHA of the
+# last good commit (`git log --first-parent master`, or the tags on GHCR),
+# then
+#
+#   kubectl --context k3d-mountain-breath apply -k deploy/k8s/flux
+#
+# Flux applies that commit's manifests, which name that commit's images.
+# The edit stays visible in `git status` as long as the cluster is pinned.
+# Undo it (`git checkout deploy/k8s/flux/source.yaml`, apply again) once a
+# fix is on master. The record of the rollback is a revert on master.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: mountain-breath
+  namespace: flux-system
+spec:
+  url: oci://ghcr.io/nerses01/mountain-breath-manifests
+  ref:
+    tag: latest
+  interval: 2m

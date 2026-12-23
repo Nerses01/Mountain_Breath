@@ -36,7 +36,7 @@ exists constrains the half that does not:
 | Checkout's card fields are `DisabledStub`s, `aria-hidden`, with a note underneath | [CheckoutPage.tsx](../frontend/src/pages/CheckoutPage.tsx) | E6's comment says it outright: "card numbers belong on the provider's servers, not this one". The stub is replaced by a redirect, not by real inputs |
 | Session cookie is `SameSite=Lax` | api/auth.go | The customer **comes back from the bank with their session** — Lax sends the cookie on a top-level GET navigation, which is exactly what a provider's return redirect is. A provider that instead notifies by server-to-server POST gets no cookie and needs a signature |
 | `MB_PUBLIC_URL` is the browser's origin | config | The return URL is built from it, like Google's callback |
-| No background job mechanism exists (no ticker anywhere in the API) | — | The abandoned-attempt expiry (§2.4) needs one; so do §5's session/reset-token cleanups. Build it **once** |
+| No background job mechanism exists (no ticker anywhere in the API) | — | The abandoned-attempt expiry (§2.4) needs one; so do §5's session/reset-token cleanups. Build it **once**. *Built 2026-12-22, and not as a ticker:* see the note under §2.4 |
 
 Stripe-shaped assumptions the codebase does **not** make, fortunately:
 no `payment_intent` column, no client-side SDK, no PAN anywhere. Every
@@ -164,6 +164,18 @@ server's context, cancelled on shutdown. §5's expired-session and
 reset-token cleanups are the same shape; **P3 builds the mechanism once
 and hangs all three on it.**
 
+> **Changed by PLAN_KUBERNETES K6 (2026-12-22).** A ticker inside the
+> server runs once *per server*: with K5's two to four API Pods, the
+> expiry would run two to four times at once, and it stops whenever the
+> API does. The mechanism now exists, outside the server: `api cleanup` is
+> a verb of the API binary that does its work and exits, started by a
+> CronJob in the cluster and by `deploy/systemd/mb-cleanup.timer` on the
+> laptop. Expiring abandoned attempts should become one more verb on that
+> mechanism (`api expire-payments`, or a step of `cleanup`), not a ticker.
+> Whatever it does must be harmless when run twice, and twice at once:
+> going through the existing cancel path, whose status check refuses a
+> second cancel, gives that for free.
+
 ## 3. Architecture of the integration
 
 ```
@@ -273,9 +285,11 @@ leaves the order unpaid with a retry.
   `UpdateOrderPaymentStatus`; a bank failure leaves the order `paid` and
   reports why. Admin cancel of a paid card order refunds through the
   same call.
-- The ticker: `internal/jobs` (or in `api`), one `time.Ticker` per job
+- ~~The ticker: `internal/jobs` (or in `api`), one `time.Ticker` per job
   under the server context; **expire abandoned attempts** first, then
-  §5's expired sessions and spent reset tokens hang on the same loop.
+  §5's expired sessions and spent reset tokens hang on the same loop.~~
+  Not a ticker (K6, see the note under §2.4): **expire abandoned
+  attempts** as an `api` verb on the schedule `api cleanup` already uses.
   Metrics: a counter per job run and per outcome, on the existing
   registry.
 - Alert rule: a verification that fails with a *bank* error (not a

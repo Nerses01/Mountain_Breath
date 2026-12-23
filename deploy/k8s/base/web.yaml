@@ -1,6 +1,6 @@
 # The storefront: nginx serving the built React app and proxying /api
 # (frontend/Dockerfile, frontend/nginx.conf.template). PLAN_KUBERNETES K1,
-# K3 and K4. It starts without the API, because nginx looks the API's name up
+# K3 to K5. It starts without the API, because nginx looks the API's name up
 # per request, not at startup.
 #
 # Not here yet, on purpose: running as a non-root user (K8).
@@ -13,7 +13,9 @@ metadata:
     app.kubernetes.io/name: web
     app.kubernetes.io/part-of: mountain-breath
 spec:
-  replicas: 1
+  # Two, fixed: nginx serving files needs no autoscaler, and two means one
+  # can stop while the other serves (K5).
+  replicas: 2
   strategy: # see api.yaml
     rollingUpdate:
       maxSurge: 1
@@ -32,6 +34,37 @@ spec:
         app.kubernetes.io/name: web
         app.kubernetes.io/part-of: mountain-breath
     spec:
+      # Put the two on different nodes when there are two. A wish, not a
+      # rule (ScheduleAnyway): on one node, two Pods side by side are still
+      # better than one Pod and one that waits. This Pod has no disk, so it
+      # can go anywhere; the API cannot (api.yaml, the uploads claim).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      # The "restricted" standard (namespace.yaml). nginx used to start as
+      # root; since K8 the image runs it as its own user, uid 101
+      # (frontend/Dockerfile).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+        # Ports below 1024 used to need root. That rule dates from machines
+        # with one network for everyone; a Pod has a network of its own, and
+        # this setting moves the line to 0 inside it, so nginx keeps port 80
+        # as uid 101. Docker does the same for every container, which is
+        # how production's nginx keeps port 80 too, and this cluster's
+        # containerd already does it (measured 0 in a Pod, 2026-12-22).
+        # Written here so it does not depend on a runtime's default. The
+        # "restricted" standard allows it: it is on its list of safe
+        # sysctls, because it affects this Pod's network only.
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
       containers:
         - name: web
           # No tag here: which version runs is the overlay's business, and
@@ -44,6 +77,9 @@ spec:
           # `k3d image import` and no registry has it.
           image: mountain-breath-web
           imagePullPolicy: IfNotPresent
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           # Filled into nginx.conf.template when the container starts. The
           # full name, <service>.<namespace>.svc.cluster.local, because
           # nginx does not try the search suffixes that let every other
@@ -92,3 +128,18 @@ spec:
     - name: http
       port: 80           # the Service's own port, on its cluster IP
       targetPort: http   # the container port, by name: survives a renumbering
+---
+# At most one web Pod sent away at a time (see api.yaml's budget).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web

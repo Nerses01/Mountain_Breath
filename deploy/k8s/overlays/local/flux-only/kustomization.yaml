@@ -1,0 +1,19 @@
+# What only Flux applies (PLAN_KUBERNETES K9). A Component, like release/:
+# a piece an overlay can take in or leave out. The local overlay does not
+# list it; Flux's Kustomization adds it (deploy/k8s/flux/shop.yaml,
+# `components: [flux-only]`). So `kubectl apply -k overlays/local` keeps
+# working where Flux is not, in CI's throwaway cluster for one, and skips
+# what it could not apply anyway:
+#
+# - The Secrets, encrypted with SOPS (decision #128). Applied as they are,
+#   their values would be the encrypted text. Flux holds the key and
+#   decrypts them inside the cluster; release.ps1 decrypts them on this PC,
+#   with the same key.
+# - kube-state-metrics, a HelmRelease: an instruction to Flux's Helm
+#   controller, meaningless to a cluster without Flux.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - postgres.sops.yaml
+  - telegram.sops.yaml
+  - kube-state-metrics.yaml

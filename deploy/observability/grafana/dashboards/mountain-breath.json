@@ -51,29 +51,56 @@
 		{
 			"id": 4,
 			"type": "stat",
-			"title": "Orders placed (total)",
-			"gridPos": { "h": 8, "w": 4, "x": 8, "y": 8 },
+			"title": "Orders placed",
+			"description": "Orders placed in the time range shown, by all API instances together. Each instance counts from its own start, so the raw counter restarts at 0 with every release; increase() sees through those restarts, and sum() adds the instances up.",
+			"gridPos": { "h": 4, "w": 4, "x": 8, "y": 8 },
 			"datasource": { "type": "prometheus", "uid": "prometheus" },
-			"targets": [{ "expr": "mb_orders_created_total" }]
+			"targets": [{ "expr": "sum(increase(mb_orders_created_total[$__range]))", "instant": true }],
+			"options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+			"fieldConfig": { "defaults": { "decimals": 0 } }
+		},
+		{
+			"id": 7,
+			"type": "stat",
+			"title": "API instances answering",
+			"description": "How many API instances Prometheus scraped successfully. \"or vector(0)\" makes it say 0, in red, when there are none: without it the panel would say No data, which does not look like an outage (PLAN_KUBERNETES K7).",
+			"gridPos": { "h": 4, "w": 4, "x": 8, "y": 12 },
+			"datasource": { "type": "prometheus", "uid": "prometheus" },
+			"targets": [{ "expr": "sum(up{job=\"mountain-breath-api\"}) or vector(0)", "instant": true }],
+			"options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" },
+			"fieldConfig": {
+				"defaults": {
+					"decimals": 0,
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{ "color": "red", "value": null },
+							{ "color": "green", "value": 1 }
+						]
+					}
+				}
+			}
 		},
 		{
 			"id": 5,
 			"type": "timeseries",
-			"title": "Goroutines",
+			"title": "Goroutines per API instance",
+			"description": "One line per instance: a leak shows in one of them, and would hide in a sum.",
 			"gridPos": { "h": 8, "w": 6, "x": 12, "y": 8 },
 			"datasource": { "type": "prometheus", "uid": "prometheus" },
-			"targets": [{ "expr": "go_goroutines", "legendFormat": "goroutines" }]
+			"targets": [{ "expr": "go_goroutines{job=\"mountain-breath-api\"}", "legendFormat": "{{instance}}" }]
 		},
 		{
 			"id": 6,
 			"type": "timeseries",
-			"title": "DB pool connections",
+			"title": "DB pool connections, all API instances",
+			"description": "Summed over every API instance, because Postgres counts them together: max is what all of them may open at once, and must stay under Postgres's max_connections (100). See the connection sum in deploy/k8s/base/api.yaml.",
 			"gridPos": { "h": 8, "w": 6, "x": 18, "y": 8 },
 			"datasource": { "type": "prometheus", "uid": "prometheus" },
 			"targets": [
-				{ "expr": "mb_db_pool_acquired_conns", "legendFormat": "in use" },
-				{ "expr": "mb_db_pool_idle_conns", "legendFormat": "idle" },
-				{ "expr": "mb_db_pool_max_conns", "legendFormat": "max" }
+				{ "expr": "sum(mb_db_pool_acquired_conns{job=\"mountain-breath-api\"})", "legendFormat": "in use" },
+				{ "expr": "sum(mb_db_pool_idle_conns{job=\"mountain-breath-api\"})", "legendFormat": "idle" },
+				{ "expr": "sum(mb_db_pool_max_conns{job=\"mountain-breath-api\"})", "legendFormat": "max" }
 			]
 		}
 	]

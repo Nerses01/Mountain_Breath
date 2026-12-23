@@ -1,0 +1,31 @@
+# Settings for the Traefik that k3s installs by itself (PLAN_KUBERNETES K8).
+# Not part of the shop's manifests: Traefik belongs to the cluster, in
+# kube-system, and k3s installs it from a Helm chart of its own. This file
+# changes that chart's values, the way k3s documents it: a HelmChartConfig
+# named like the chart, in the server's manifests folder, which k3s applies
+# at start and watches afterwards. k3d.yaml copies it there before the
+# cluster boots, so Traefik's first start already has these settings. On a
+# plain k3s server (K10), the same file goes into
+# /var/lib/rancher/k3s/server/manifests/.
+#
+# Not applied with kubectl, and not by apply -k: Kustomize would move it into
+# our namespace, where k3s does not look for it.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      # Read the Gateway API objects (Gateway, HTTPRoute). The chart's
+      # default is off: k3s 1.37 installs the Gateway API's definitions,
+      # but Traefik reads only Ingress objects until told otherwise.
+      kubernetesGateway:
+        enabled: true
+    # With the provider on, the chart would also make a Gateway of its own,
+    # in kube-system. The shop brings its own (overlays/local/gateway.yaml):
+    # one door, in the namespace whose door it is. The GatewayClass
+    # "traefik", which says "Traefik serves Gateways of this class", stays.
+    gateway:
+      enabled: false

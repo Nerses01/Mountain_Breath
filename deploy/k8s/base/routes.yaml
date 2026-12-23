@@ -1,0 +1,30 @@
+# Where requests go once they are through the door (PLAN_KUBERNETES K8).
+#
+# The Gateway API splits what Ingress kept in one object. A Gateway is the
+# door: which controller serves it, on which port, for which names, with
+# which certificate. Each environment has its own, so it lives in the
+# overlay (overlays/local/gateway.yaml). An HTTPRoute is a list of routes:
+# this path to that Service. That is the shop's own business and the same
+# everywhere, so it lives here. A route names the Gateway it hangs on
+# (parentRefs); the Gateway decides which routes it accepts.
+#
+# Everything goes to nginx, as before: it already caps request bodies, caches
+# files, falls back to index.html for the single-page app, collects slow
+# uploads before the API sees them (PLAN_KUBERNETES K8, Break it) and adds
+# the security headers. A route straight to the API would skip all of that.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: web
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  parentRefs:
+    - name: front-door # a Gateway in this namespace
+  rules:
+    # No `matches`: the default is the path prefix "/", every request.
+    - backendRefs:
+        - name: web # the Service; Traefik sends to its Pods directly
+          port: 80

@@ -1,0 +1,111 @@
+# Alertmanager (PLAN_KUBERNETES K7): takes the alerts Prometheus fires,
+# groups them, and sends them to Telegram (monitoring/alertmanager.yml).
+#
+# It needs the Secret "telegram", which the overlay brings, encrypted
+# (overlays/local/flux-only/telegram.sops.yaml, K9): Flux decrypts it in
+# the cluster, release.ps1 on this PC. Without the Secret, this Pod waits
+# in ContainerCreating, and `kubectl describe pod` says: secret "telegram"
+# not found. Only this Pod: the shop and the rest of the monitoring run on.
+# Compose does the opposite: a missing secret file becomes an empty
+# directory, the container starts, and nothing tells you the channel is
+# dead until an alert is lost (P8, the guard in docker-compose.prod.yml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: alertmanager
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alertmanager
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534 # nobody, as the image's own USER line says
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
+      containers:
+        - name: alertmanager
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          # Newer than production's 0.28.1: 0.35 reads the chat id from a
+          # file (chat_id_file), so the config needs nothing filled in.
+          image: prom/alertmanager:v0.35.1
+          args:
+            - --config.file=/etc/alertmanager/config/alertmanager.yml
+            - --storage.path=/alertmanager
+            # Alertmanagers can form a group and share what each has sent,
+            # so that two copies do not both notify. One copy has no one to
+            # share with, and would wait for peers at every start.
+            - --cluster.listen-address=
+          ports:
+            - name: http
+              containerPort: 9093
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager/config
+              readOnly: true
+            - name: templates
+              mountPath: /etc/alertmanager/templates
+              readOnly: true
+            # One file per key of the Secret: TELEGRAM_BOT_TOKEN and
+            # TELEGRAM_CHAT_ID, readable by this Pod's user. Kubernetes
+            # sets the owner and mode, so Compose's other trap, a 600 file
+            # that uid 65534 cannot read, does not exist here.
+            - name: telegram
+              mountPath: /etc/alertmanager/telegram
+              readOnly: true
+            # Silences and what was already sent. Lost when the Pod goes,
+            # as in Compose: after a restart, a firing alert is sent once
+            # more, and silences have to be set again.
+            - name: data
+              mountPath: /alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager
+        - name: templates
+          configMap:
+            name: alertmanager-templates
+        - name: telegram
+          secret:
+            secretName: telegram # required: `optional: true` would be Compose's empty directory again
+        - name: data
+          emptyDir: {}
+---
+# To look at it from this PC: kubectl port-forward service/alertmanager 19093:9093
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: alertmanager
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  selector:
+    app.kubernetes.io/name: alertmanager
+  ports:
+    - name: http
+      port: 9093
+      targetPort: http

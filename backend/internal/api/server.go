@@ -242,6 +242,15 @@ type MailBudgetStore interface {
 	SpendMailBudget(ctx context.Context, kind string, limit int, window time.Duration) (bool, error)
 }
 
+// AttemptStore counts the login limiter's attempts (decision #122). In the
+// database for the same reason as the mail budget: every API process must
+// add to one count, or each one allows the limit on its own.
+type AttemptStore interface {
+	// CountAttempt adds one attempt to key's window and returns how many
+	// the window now holds. A window older than window starts over.
+	CountAttempt(ctx context.Context, key string, window time.Duration) (int, error)
+}
+
 // HealthStore is the readiness probe's slice: can the database answer a
 // query right now?
 type HealthStore interface {
@@ -264,6 +273,7 @@ type Store interface {
 	AccountStore
 	NewsletterStore
 	MailBudgetStore
+	AttemptStore
 }
 
 // Options are the E8 dependencies main wires in: how to send mail, the
@@ -309,9 +319,6 @@ type Server struct {
 	bank       domain.BankDetails
 	google     googleOAuth
 
-	// Two budgets, asked together by allowAttempt.
-	accountLimiter *rateLimiter
-	addressLimiter *rateLimiter
 	trustedProxies []netip.Prefix
 	mailDailyLimit int
 }
@@ -345,8 +352,6 @@ func NewServer(log *slog.Logger, store Store, devMode bool, uploadsDir string,
 			tokenURL:     opts.GoogleTokenURL,
 			userinfoURL:  opts.GoogleUserinfoURL,
 		},
-		accountLimiter: newRateLimiter(attemptsPerAccount),
-		addressLimiter: newRateLimiter(attemptsPerAddress),
 		trustedProxies: opts.TrustedProxies,
 		mailDailyLimit: opts.MailDailyLimit,
 	}

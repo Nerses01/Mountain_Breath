@@ -1,0 +1,24 @@
+# Daily cleanup — the unit that mb-cleanup.timer fires (PLAN_KUBERNETES K6,
+# docs/DEPLOYMENT.md step 7). `api cleanup` deletes expired sessions and
+# spent reset tokens, then exits. Install once with the lines in
+# docs/DEPLOYMENT.md step 7, which set User= and Group= below to whoever
+# owns /opt/mountain-breath. Run it now, and read what it said:
+#   sudo systemctl start mb-cleanup.service && journalctl -u mb-cleanup -n 5
+[Unit]
+Description=Mountain Breath cleanup (expired sessions, spent reset tokens)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# As in mb-backup.service: the owner of /opt/mountain-breath, in the docker
+# group. The runbook's install line rewrites both to whoever runs it.
+User=deploy
+Group=deploy
+# A one-off container from the api service: its image, its settings, its
+# network, with `cleanup` instead of the server. --no-deps: the database is
+# already running, and the migrate service the api depends on has nothing
+# to do between deploys. --rm: the container goes when the command ends.
+# -T: no terminal, there is nobody at one. Compose finds deploy/.env beside
+# the file, as it does for the backup.
+ExecStart=/usr/bin/docker compose -f /opt/mountain-breath/deploy/docker-compose.prod.yml run --rm --no-deps -T api cleanup

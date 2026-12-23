@@ -28,4 +28,22 @@ COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
     MB_API_HOST=api \
     NGINX_ENVSUBST_FILTER="^MB_API_HOST|^NGINX_LOCAL_RESOLVERS"
+
+# Not root (PLAN_KUBERNETES K8). The base image starts nginx as root, which
+# then hands the work to processes running as "nginx". Started as nginx
+# (uid 101) from the beginning, it needs three things root had:
+#   - a pid file it may write: /tmp, not /run;
+#   - its temp folders in /var/cache/nginx: a request body over 16 KB, such
+#     as an upload, is buffered there before it reaches the API;
+#   - /etc/nginx/conf.d, where the entrypoint writes the filled-in template.
+# The `user` line goes: only root can switch to another user.
+#
+# Port 80 stays. Docker moves the "below 1024 needs root" line to 0 inside
+# every container, because a container has a network of its own, so the
+# tunnel in production keeps pointing at web:80 (deploy/k8s/base/web.yaml
+# does the same in a Pod).
+RUN sed -i -e '/^user /d' -e 's,^pid .*,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
+ && chown -R 101:101 /var/cache/nginx /etc/nginx/conf.d
+# A number, not the name: Kubernetes can check "not root" only from a number.
+USER 101
 EXPOSE 80

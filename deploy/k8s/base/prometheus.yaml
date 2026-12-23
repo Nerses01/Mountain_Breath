@@ -1,0 +1,170 @@
+# Prometheus (PLAN_KUBERNETES K7). Its config, monitoring/prometheus.yml,
+# has it ask the Kubernetes API which Pods exist. Asking needs an identity
+# and a permission, and RBAC (role-based access control) is how the API
+# server decides: a ServiceAccount is the identity, a Role a list of what
+# may be done, a RoleBinding the line between the two. Everything not
+# listed is refused. (The other Pods here run as the namespace's "default"
+# ServiceAccount, which is bound to nothing and may read nothing.)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+---
+# The least that works. Discovery lists the Pods once and then watches for
+# changes; it never asks for one Pod by name, so no `get`. A Role is valid
+# in its own namespace only, which is all Prometheus looks at. A ClusterRole
+# would let it read every namespace, kube-system included.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+rules:
+  - apiGroups: [""] # "" is the core group: Pods, Services, Secrets, ...
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: mountain-breath
+---
+# Where the samples are kept: two weeks survive a restart of the Pod. Like
+# every disk here, it belongs to one node, and the Pod follows it (K5).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  annotations:
+    # Never deleted by Flux (K9): see base/namespace.yaml.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  replicas: 1
+  # Recreate: stop the old Pod, then start the new one. The default,
+  # RollingUpdate, starts the new one first, and two Prometheus processes
+  # cannot share one data folder: the second cannot take the lock and
+  # crashes until the first is gone. A few seconds without scrapes on a
+  # config change is the price.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: prometheus
+        app.kubernetes.io/part-of: mountain-breath
+    spec:
+      # The identity it asks the API server with. Kubernetes puts this
+      # account's token in the Pod, and Prometheus's discovery finds it.
+      serviceAccountName: prometheus
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534 # nobody, as the image's own USER line says
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault } # "restricted" (namespace.yaml)
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0 # production's version (docker-compose.prod.yml)
+          securityContext: # see api.yaml
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=15d
+            # And never more than this, below the disk's 2Gi. Prometheus
+            # deletes its oldest data to stay under it. A full disk would
+            # stop it instead.
+            - --storage.tsdb.retention.size=1GB
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet: { path: /-/ready, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        # Two ConfigMaps, one folder. A projected volume merges sources: the
+        # config and the cluster's rules (this folder's monitoring/), and
+        # the shop's rules (deploy/observability). Each has a hashed name
+        # (kustomization.yaml), so an edited rule changes this Pod template
+        # and Prometheus restarts with it. No step to remember (P7).
+        - name: config
+          projected:
+            sources:
+              - configMap:
+                  name: prometheus
+              - configMap:
+                  name: alert-rules
+        - name: data
+          persistentVolumeClaim:
+            claimName: prometheus
+---
+# Inside the cluster only, like every Service here but web. To look at it
+# from this PC: kubectl port-forward service/prometheus 19090:9090
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: mountain-breath
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  selector:
+    app.kubernetes.io/name: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

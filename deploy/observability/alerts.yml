@@ -6,13 +6,19 @@ groups:
     rules:
       - alert: APIDown
         # `up` is free with every scrape target: 1 = last scrape worked.
-        expr: up{job="mountain-breath-api"} == 0
+        # Asked as "no target answers", not "a target is 0" (`up == 0`).
+        # In Compose the two are the same: the one target is listed and
+        # always has an `up`. In Kubernetes a target exists only while its
+        # Pod does: with the API scaled to zero there is no `up` at all, so
+        # `up == 0` found nothing and stayed silent over a dead shop
+        # (PLAN_KUBERNETES K7). absent(X) is 1 exactly when X is empty.
+        expr: absent(up{job="mountain-breath-api"} == 1)
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "API is unreachable"
-          description: "Prometheus has failed to scrape the API for over a minute — the shop backend is likely down."
+          description: "No API instance has answered Prometheus for over a minute — they are all down, or none exists. The shop backend is down."
 
       - alert: HighErrorRate
         expr: sum(rate(mb_http_requests_total{status=~"5.."}[5m])) > 0.5

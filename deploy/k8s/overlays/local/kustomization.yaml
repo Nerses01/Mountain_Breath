@@ -1,8 +1,11 @@
 # The learning cluster on this PC: the base, plus what only it needs
-# (PLAN_KUBERNETES K2 to K4).
+# (PLAN_KUBERNETES K2 to K9).
 #
-#   cp deploy/k8s/overlays/local/.env.secret.example deploy/k8s/overlays/local/.env.secret   # then edit it
-#   kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local
+# Since K9, Flux applies it, from the artifact CI publishes for every
+# master commit (deploy/k8s/flux), with the flux-only/ component added: the
+# encrypted Secrets and kube-state-metrics. By hand, release.ps1 applies it
+# from this working tree, with Flux paused. Either way:
+#
 #   kubectl --context k3d-mountain-breath kustomize deploy/k8s/overlays/local   # print it, apply nothing
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -14,9 +17,13 @@ resources:
   - ../../../../backend/seed
   - seed.yaml
   - mailpit.yaml
+  - gateway.yaml # the door (K8); base/routes.yaml hangs the shop on it
+  - network-policies.yaml # the arrows to Mailpit and from the seed Job
 
 # Which version runs: a generated, git-ignored folder that names one image
-# tag. deploy/k8s/release.ps1 writes it. Without it, apply stops here.
+# and tag. release.ps1 writes it with this PC's images; CI writes it into
+# the artifact with the images it published to GHCR, under the same commit.
+# Without it, apply stops here.
 components:
   - release
 
@@ -30,30 +37,12 @@ configMapGenerator:
       # The links in those mails. The visitor's address, not the cluster's.
       - MB_PUBLIC_URL=http://localhost:8088
 
-# The door to this PC. NodePort opens one port on every node, here one, and
-# k3d.yaml maps 127.0.0.1:8088 to it. 30000–32767 is the NodePort range.
-patches:
-  - patch: |-
-      apiVersion: v1
-      kind: Service
-      metadata:
-        name: web
-        namespace: mountain-breath
-      spec:
-        type: NodePort
-        ports:
-          - port: 80 # which entry of the list to change
-            nodePort: 30080
-
-# Written into the cluster from the git-ignored .env.secret. Without that
-# file, apply stops here with "no such file".
-secretGenerator:
-  - name: postgres
-    envs: [.env.secret]
-    options:
-      # Kustomize normally appends a hash of the content to the name, so
-      # that new content means new Pods (base/kustomization.yaml does).
-      # Not for this password: Postgres ignores a new one once its data
-      # exists, so rolling the Pods would only lock the API out. Changing a
-      # database password is a procedure, not an edit.
-      disableNameSuffixHash: true
+# No Secret here since K9. postgres and telegram are encrypted files in
+# flux-only/, which no plain `kubectl apply -k` could decrypt. Their names
+# stay fixed (no hash suffix). That matters for the database's: Postgres
+# reads its password only when it creates the database and ignores a new
+# one afterwards, so rolling the Pods on a change would only lock the API
+# out. Changing a database password is a procedure, not an edit.
+#
+# Phrased so that no "password" is followed by a colon: GitGuardian reads
+# that shape as a hard-coded credential, even in a comment (PR #13).

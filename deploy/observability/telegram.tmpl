@@ -1,14 +1,17 @@
 {{/* The Telegram message (parse_mode: HTML). Every value that came from a
      rule's annotation is piped through html — Telegram rejects a message
-     with a raw < or & outside a tag, and DBPoolSaturated's text has one. */}}
+     with a raw < or & outside a tag, and DBPoolSaturated's text has one.
+     [env] appears only on alerts that carry that label: the Kubernetes
+     lab's Prometheus adds env=lab to all of its own, production's adds
+     nothing. */}}
 {{ define "telegram.mb.message" -}}
 {{ range .Alerts.Firing -}}
-🔥 <b>{{ .Labels.alertname }}</b> ({{ .Labels.severity }})
+🔥 <b>{{ .Labels.alertname }}</b> ({{ .Labels.severity }}){{ with .Labels.env }} [{{ . | html }}]{{ end }}
 {{ .Annotations.summary | html }}
 {{ if .Annotations.description }}{{ .Annotations.description | html }}
 {{ end -}}
 {{ end -}}
 {{ range .Alerts.Resolved -}}
-✅ <b>{{ .Labels.alertname }}</b> resolved
+✅ <b>{{ .Labels.alertname }}</b> resolved{{ with .Labels.env }} [{{ . | html }}]{{ end }}
 {{ end -}}
 {{ end }}

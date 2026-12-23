@@ -139,6 +139,10 @@ type fakeStore struct {
 	// Decision #114: mail sent per kind, and an error to fail with.
 	mailSpent     map[string]int
 	mailBudgetErr error
+
+	// Decision #122: the limiter's counts per key, and an error to fail with.
+	attempts   map[string]int
+	attemptErr error
 }
 
 func newFakeStore() *fakeStore {
@@ -908,6 +912,21 @@ func (f *fakeStore) SpendMailBudget(_ context.Context, kind string, limit int, _
 	}
 	f.mailSpent[kind]++
 	return true, nil
+}
+
+// --- AttemptStore (decision #122) ---
+
+// CountAttempt counts like the real one but has no clock either: windows
+// starting over is the store suite's job (TestCountAttempt).
+func (f *fakeStore) CountAttempt(_ context.Context, key string, _ time.Duration) (int, error) {
+	if f.attemptErr != nil {
+		return 0, f.attemptErr
+	}
+	if f.attempts == nil {
+		f.attempts = make(map[string]int)
+	}
+	f.attempts[key]++
+	return f.attempts[key], nil
 }
 
 // --- test helpers ---

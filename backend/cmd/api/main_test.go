@@ -85,9 +85,21 @@ func TestServe_FinishesInFlightRequests(t *testing.T) {
 // An init container whose command is misspelt must fail. Ignoring the word
 // would start a server there, and the Pod would wait for it forever.
 func TestCommand_UnknownVerbIsRefused(t *testing.T) {
-	for _, verb := range []string{"migrat", "--migrate", ""} {
+	for _, verb := range []string{"migrat", "--migrate", "", "clean-up"} {
 		if code := command([]string{verb}); code != 2 {
 			t.Errorf("command(%q) = %d, want 2", verb, code)
+		}
+	}
+}
+
+// The verbs a scheduler starts are known: without a database they fail
+// like a run that could not connect (1), not like a typo (2). What they do
+// to the database is the store suite's (TestDeleteExpired, TestMigrate_*).
+func TestCommand_ScheduledVerbsAreKnown(t *testing.T) {
+	t.Setenv("MB_DATABASE_URL", "") // config.Load refuses before any connection
+	for _, verb := range []string{"migrate", "cleanup"} {
+		if code := command([]string{verb}); code != 1 {
+			t.Errorf("command(%q) with no database = %d, want 1", verb, code)
 		}
 	}
 }

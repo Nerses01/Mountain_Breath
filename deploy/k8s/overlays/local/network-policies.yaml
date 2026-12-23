@@ -1,0 +1,57 @@
+# The local cluster's own arrows (PLAN_KUBERNETES K8), on top of the base's
+# (base/network-policies.yaml). Allowances add up: these do not replace the
+# base's rules for the API and Postgres, they add one sender each.
+#
+# Mailpit: from the API, which sends it every mail. Its mailbox page (8025)
+# is reached by port-forward only, which no policy stops.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mailpit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mailpit
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+      ports:
+        - port: smtp
+---
+# The seed Job: it waits for the API to be ready, then writes the catalogue.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-from-seed
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: seed
+      ports:
+        - port: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-from-seed
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: seed
+      ports:
+        - port: postgres

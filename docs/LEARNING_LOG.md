@@ -17,6 +17,230 @@ Template for an entry:
 
 ---
 
+## 2026-12-23 — K9: the cluster deploys itself (decisions #127, #128)
+
+**Worked on:** three CI jobs: `manifests` validates on every push what Flux
+would apply; `k8s-e2e` runs the 13 Playwright tests in a k3d cluster on
+pull requests; `manifests-publish` pushes each green `master` commit's
+manifests to GHCR as an OCI artifact. Flux in the lab follows that
+artifact, and `install.ps1` turns a new cluster into a Flux-run one. The
+Secrets are encrypted in Git with SOPS and a post-quantum age key.
+kube-state-metrics became a HelmRelease. Rehearsed with a throwaway
+registry instead of GHCR: from nothing to a released shop in 319 s, a new
+version applied 31 s after it was published with nothing run against the
+cluster, and a rollback that served after 8 s. Rehearsing the CI job found
+a real race: a new k3s serves the Gateway kinds about 47 s after it starts.
+
+**Learned:**
+- *Push vs pull is about who holds the credentials.* A push deploy needs a
+  way into the target (the SSH job's VPN, key and timeouts). In a pull
+  deploy the target holds a read-only view of a registry and asks. The
+  cluster then needs no inbound door at all, as with the Cloudflare tunnel.
+- *GitOps is a control loop over files.* `kubectl apply` happens once;
+  Flux's Kustomization re-applies every 5 minutes and undoes what differs.
+  It is a Deployment's loop one level up: there the desired state is a
+  replica count, here it is a folder.
+- *An OCI artifact is just a tarball with an address,* the same format as an
+  image. Publishing the manifests beside the images, under the same SHA,
+  makes "which code runs with which config" a single fact. Pinning
+  rollback to a tag is then one edit.
+- *`prune` is `rm` for everything the new version drops.* It is right for
+  a forgotten Deployment and catastrophic for a volume. So: annotations on
+  what must survive, and `deletionPolicy: Orphan`, because by default
+  deleting the Kustomization deletes everything it ever applied.
+- *Server-side vs client-side apply.* Flux applies server-side: the API
+  server records which manager owns each field. `kubectl apply` keeps a
+  note of the last file in an annotation and compares against that. Mixing
+  them works, with a warning the first time.
+- *SOPS encrypts values, not files.* The keys, names and labels stay
+  readable, so a review still sees which Secret changed. The data key is
+  wrapped once per recipient: here one age key, held by this PC and by the
+  cluster.
+- *A post-quantum key is a bet about the future reader:* these files stay
+  in a public history forever, and harvest-now-decrypt-later is the threat
+  ML-KEM answers. A default worth keeping, after testing that every tool in
+  the chain reads it.
+- *Pipes hide failures unless told otherwise.* A shell pipe's status is its
+  last command's. kubeconform validates empty input happily, so a failed
+  `flux build` would have passed. GitHub adds `pipefail` only when the job
+  names `shell: bash`. It is the shell's version of an ignored return
+  value.
+
+**Questions / to revisit:**
+- How would I notice a failed reconciliation without looking? (BACKLOG:
+  Flux to Telegram.)
+- Who manages the manager? Flux's two objects are applied by hand; one root
+  object could hand even those to the artifact.
+
+---
+
+## 2026-12-22 — K8: lock it down, and a modern front door (decisions #125, #126)
+
+**Worked on:** NetworkPolicies that deny everything and allow each real
+arrow once; the `restricted` Pod Security Standard on the namespace, which
+meant giving four root images a user (nginx 101, still on port 80); the
+shop served through a Gateway and an HTTPRoute by the Traefik that k3s
+ships; five security headers in nginx. Measured first: a stray Pod reached
+Postgres and read two `/metrics` pages. After: refused before it starts,
+and with a compliant security context it gets nothing but DNS. The policies
+found a bug: a new Pod is refused for its first half second, so the
+nightly Jobs failed every time. `migrate`, `cleanup` and the backup now
+wait up to 15 s.
+
+**Learned:**
+- *A NetworkPolicy is an allow-list that starts empty only once
+  something selects the Pod.* With no policy everything is allowed; the
+  first policy that selects a Pod for a direction refuses everything else
+  in that direction. Policies only add, never subtract. And the API server
+  only stores them: a controller in the network, here kube-router, does
+  the refusing. A cluster without one accepts the objects and enforces
+  nothing.
+- *Allow at the receiver.* Each destination lists its senders, so "who can
+  reach Postgres" is one object to read. Egress rules then only decide what
+  may leave the namespace.
+- *Enforcement is asynchronous.* The Pod starts, and its address joins the
+  allow lists a moment later. Kubernetes' documentation says so: wait for
+  what you need. A Job that fails at once and retries in a new Pod meets
+  the same moment every time, like a retry loop that re-creates the
+  condition it retries.
+- *Pod Security is a check at the door, not a sandbox.* Admission reads the
+  Pod's spec and refuses it with every violation named. The settings
+  themselves (`no_new_privs`, no capabilities, seccomp, a numeric non-root
+  user) are kernel features: what a C++ program would get from `setuid`,
+  `prctl` and a seccomp filter, written as data.
+- *"Not root" must be a number.* The kubelet checks `runAsNonRoot` against
+  a uid. An image that says `USER nginx` cannot be checked, so the
+  Dockerfile says `USER 101`.
+- *Gateway API splits the door from the routes.* The Gateway is the
+  environment's: port, hostnames, later a certificate. The HTTPRoute is the
+  application's: this path to that Service. Ingress kept both in one
+  object, which is why one team could not own one half.
+- *nginx's `add_header` replaces, it does not merge.* A location with one
+  header of its own silently drops every header from the server block.
+  `add_header_inherit merge` (1.29.3) fixes it; without it `/assets/` lost
+  all five, tried.
+
+**Questions / to revisit:**
+- HSTS and a script/style CSP for the live site: your decision (BACKLOG
+  §5).
+- K10: through Traefik, Cloudflare's `CF-Connecting-IP` still reaches
+  nginx unchanged, so the per-visitor count survives a move. Worth
+  testing with a real tunnel.
+
+---
+
+## 2026-12-22 — K7: monitoring that understands Pods (decision #124)
+
+**Worked on:** Prometheus, Alertmanager and Grafana in the cluster, from the
+same rule, template and dashboard files Compose uses. Prometheus finds the
+API's Pods by asking the Kubernetes API. kube-state-metrics, installed with
+Helm, adds the cluster's own facts: restarts, failed Jobs. Measured first:
+with the API scaled to zero, the shop answered 502 and `APIDown` said
+`inactive`. Then all eight alerts fired on purpose.
+
+**Learned:**
+- *"Down" and "not there" are different answers.* `up == 0` asks about
+  targets that exist; a deleted Pod is no target, so the question had
+  nothing to be 0 and the rule stayed green over a dead shop. `absent()`
+  asks whether anything answered at all. A dashboard needs the same care:
+  `sum(up)` over nothing is "No data", `or vector(0)` makes it a red 0.
+- *A program's permissions are a list, and the default list is long.*
+  RBAC is an allow-list per identity: Prometheus may list and watch Pods,
+  in one namespace, and nothing else. The chart's defaults would have let
+  kube-state-metrics read every Secret, because listing a Secret returns
+  its contents.
+- *Hashed names connect a file to the Pods that read it.* A changed rule is
+  a new ConfigMap name, a changed Pod template, a rollout. Compose has no
+  such link, which is why production still runs the old rule until someone
+  restarts Prometheus.
+- *A missing secret should stop its user, and only its user.* Kubernetes
+  held Alertmanager in ContainerCreating with the reason, and started that
+  same Pod once the Secret existed. Making the Secret in Kustomize would
+  have failed the whole `apply` instead.
+- *Helm is a package manager for manifests.* A chart is a template folder,
+  values fill it in, and a release is one installed copy with a history.
+  `helm upgrade --install` with a pinned version is the idempotent form,
+  like `apply`.
+- *Check where a request is going before sending it.* A port-forward that
+  could not bind exited quietly, and my test requests went through an SSH
+  tunnel to production's Grafana. All were refused, but a check now sends
+  nothing until the forward says it is listening.
+
+**Questions / to revisit:**
+- Who alerts when Prometheus itself stops? (BACKLOG: a Watchdog to an
+  outside heartbeat.)
+- K8: NetworkPolicies, so only Prometheus can reach the `/metrics` ports.
+
+---
+
+## 2026-12-22 — K6: scheduled work and backups (decision #123)
+
+**Worked on:** a new verb, `api cleanup`, deletes expired sessions and
+spent reset links and exits. A CronJob runs it nightly in the cluster, and
+a systemd timer runs it on the laptop. A second CronJob dumps Postgres and
+archives the uploads onto a disk of its own, then restores the dump into a
+scratch database and compares counts with the live one. The first run was
+correct: 6 products, 264 orders, 10 users and schema 29 on both sides.
+
+**Learned:**
+- *A timer inside the server runs once per copy of the server.* With two
+  Pods, an in-process ticker would clean up twice. Scheduled work belongs
+  outside the replicas: a verb of the same binary, started by a scheduler
+  that exists exactly once. (Payments' planned ticker changes to match.)
+- *A scheduled job will run twice one day.* A missed start is retried, a
+  slow run can overlap the next one, and a Job retries a failed Pod. So the job
+  must be safe to repeat: a `DELETE … WHERE expired` run twice deletes
+  nothing the second time. `concurrencyPolicy: Forbid` keeps two runs from
+  overlapping; it does not make a single run safe to repeat.
+- *A backup you have not restored is a hope.* The drill runs after every
+  backup, as the container that starts only when the backup succeeded, and
+  its failure fails the Job.
+- *Init containers are sequence; containers are parallel.* Backup then
+  drill is an order, so the backup is the init container.
+- *The cluster's clock is UTC.* `timeZone: Asia/Yerevan` keeps "03:30"
+  meaning the shop's night, and the API server refuses a zone it does not
+  know (`Mars/Olympus_Mons` was rejected by a server-side dry run).
+- *`apply` reports what it sent, not what changed.* "configured" came back
+  for files that had not changed; `kubectl diff` is the question to ask.
+
+**Questions / to revisit:**
+- K7: a failed backup is silent until something watches the Job's status.
+- The lab's backups sit in the same cluster as the data. The off-machine
+  copy is production's: `rclone` to Cloudflare R2 (#103), not repeated here.
+
+---
+
+## 2026-12-22 — K5: two replicas that behave as one (decision #122)
+
+**Worked on:** the login limiter moved from each process's memory to
+Postgres (migration 29), the API runs as 2 to 4 Pods under an autoscaler, web
+as 2, each with a disruption budget, and the lab cluster has a second node.
+Measured first: with two Pods, 20 wrong passwords for one account went
+through, 10 to each Pod. After: the 11th is refused, whichever Pod answers.
+
+**Learned:**
+- *A mutex protects threads, not processes.* Two Pods are two address
+  spaces. State that must be shared goes where both can see it, and the
+  operation must be one step there: `INSERT … ON CONFLICT DO UPDATE …
+  RETURNING` is `fetch_add` for a row. Read-then-write gave fifty
+  simultaneous callers a highest count of 2.
+- *The database's clock is the one clock.* With `now()` in the statement,
+  two Pods cannot disagree about when a window started.
+- *Who the visitor is depends on the path.* The cluster rewrote my address
+  to the node's, differently on each node, so one visitor became two. A
+  limiter keyed by address is only as good as the address it is given.
+- *An autoscaler and a fixed `replicas` fight.* Whoever wrote last wins, so
+  the number belongs to one of them only.
+- *A disk belongs to a node.* The scheduler picked a node once, for each
+  disk's first Pod; from then on the Pods follow their disks. Both API Pods
+  sit where the uploads disk is, and Postgres where its data is.
+
+**Questions / to revisit:**
+- K8: a front door that passes on the visitor's address, so the limiter
+  sees the visitor and not the node.
+
+---
+
 ## 2026-12-22 — The deploy after PR #11 failed at login (decision #121)
 
 **Worked on:** PR #11 merged, every check green, and the deploy job stopped at
