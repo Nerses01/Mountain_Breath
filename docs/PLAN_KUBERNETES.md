@@ -103,6 +103,8 @@ deploy/k8s/
 
 Secret values live in git-ignored `.env.secret` files. The name matters:
 `.gitignore` already covers `.env.*`, but **not** `secret.env` (checked).
+*Until K9: since then they are encrypted in Git with SOPS (decision #128),
+because Flux cannot read a file that is not in the artifact.*
 
 ## 4. The phases
 
@@ -864,13 +866,98 @@ a VPN, an SSH key and long timeouts. With GitOps an agent inside the cluster
 control loop applied to the whole system.
 
 **Build**
-- [ ] CI validates every manifest (`kustomize build` into `kubeconform`).
-- [ ] CI starts a k3d cluster on pull requests and runs the purchase journey
-      in it.
-- [ ] CI publishes the manifests to GHCR as an artifact tagged with the
-      commit SHA, beside the images. No robot commits to the repository.
-- [ ] Flux in the local cluster follows that artifact.
-- [ ] Secrets encrypted in Git with SOPS, decrypted only inside the cluster.
+- [x] *(2026-12-23)* CI validates every manifest: the `manifests` job, on
+      every push. `flux build kustomization --dry-run` builds exactly what
+      Flux would apply (the overlay plus `flux-only/`) with Flux's own code,
+      no cluster and no key: encrypted values come out as `**SOPS**`.
+      kubeconform checks the result strictly against Kubernetes 1.37's
+      schemas, and the Gateway, HTTPRoute and Flux kinds against the
+      CRDs-catalog project's. A misspelled `replicaz` fails with its path.
+      Both tools are pinned, kubeconform and k3d by their published
+      checksums.
+- [x] *(2026-12-23)* CI starts a k3d cluster on pull requests and runs the
+      purchase journey in it: `k8s-e2e`, the same
+      [k3d.yaml](../deploy/k8s/k3d.yaml), images built and imported,
+      throwaway Secrets (CI never holds the key), then all 13 Playwright
+      tests against :8088. Rehearsed on this PC in a second cluster: shop
+      up in 266 s, 13 passed.
+- [x] *(2026-12-23, decision #127)* CI publishes the manifests: on green
+      `master`, `manifests-publish` stages `deploy/k8s`,
+      `deploy/observability` and `backend/seed` in the repository's layout,
+      writes the version component naming the images just pushed for the
+      same commit ([write-release.sh](../deploy/k8s/write-release.sh)), and
+      pushes `ghcr.io/nerses01/mountain-breath-manifests:<sha>`, then moves
+      `latest` to it. One run at a time, so two merges in a row cannot leave
+      `latest` on the older. Nothing is committed back.
+- [x] *(2026-12-23)* Flux in the local cluster follows that artifact
+      ([deploy/k8s/flux](../deploy/k8s/flux)): an OCIRepository polled every
+      2 minutes, and a Kustomization `shop` that applies
+      `overlays/local` with the `flux-only` component added, undoes drift
+      every 5 minutes, and counts as Ready when api, web and Postgres are
+      healthy. `prune` deletes what a new version drops, except the
+      namespace and the three volume claims, which say
+      `kustomize.toolkit.fluxcd.io/prune: disabled`; deleting the
+      Kustomization itself orphans the shop instead of deleting it.
+      kube-state-metrics moved from `helm` on this PC to a HelmRelease that
+      ships with every release. [install.ps1](../deploy/k8s/flux/install.ps1)
+      turns a new cluster into a Flux-run one. [release.ps1](../deploy/k8s/release.ps1)
+      stays, for a working tree that is not on master, and refuses while
+      Flux is in charge.
+- [x] *(2026-12-23, decision #128)* Secrets encrypted in Git with SOPS
+      ([flux-only/](../deploy/k8s/overlays/local/flux-only),
+      [.sops.yaml](../.sops.yaml)), for one age key whose private half is in
+      `%APPDATA%\sops\age\keys.txt` and in the cluster's `sops-age` Secret,
+      never in Git. Only the values are encrypted; names and labels stay
+      readable. Flux decrypts inside the cluster, `release.ps1` on this PC
+      into a pipe. The lab got a new random password on the way, generated
+      inside that pipe and never shown; `.env.secret`, `.env.telegram` and
+      their examples are retired.
+
+**Where it runs.** Flux's three controllers (source, kustomize, helm) live
+in `flux-system`, with network policies of their own. Its two objects,
+`source.yaml` and `shop.yaml`, are applied by hand once per cluster;
+everything else arrives through them. Nothing in the cluster listens for
+CI: the source controller asks GHCR. For K10 the same files would serve a
+cluster on the laptop, which then needs no SSH deploy job.
+
+**Seen on the way** (2026-12-23)
+- *The packages on GHCR are private.* An anonymous pull of the api image
+  gets 401. Production's deploy logs in with the job's own token (#121); a
+  cluster that pulls on its own has no such token. Making the three
+  packages public needs nothing in the cluster, which is decision #127's
+  premise. Until then the lab's source answers DENIED.
+- *A failing source leaves the shop alone.* With the source DENIED, the
+  Kustomization kept the artifact it had, stayed Ready, and the shop kept
+  serving. Flux never deletes for lack of news.
+- *age 1.4 makes post-quantum keys by default* (`age1pq1…`, 1,959
+  characters). Tested first that Flux 2.10's decryption reads them: a probe
+  Secret came out `decrypted-fine`. Kept: these files stay in a public
+  history for good.
+- *sops matches `path_regex` against the path as Windows spells it*, with
+  backslashes; the rule accepts both separators.
+- *`prune: true` has a second edge.* By default, deleting the Kustomization
+  deletes everything it ever applied, the shop's volumes with it.
+  `deletionPolicy: Orphan` turns that off.
+- *`wait: true` would have lied.* On a new cluster the backups claim stays
+  Pending until the first 03:30 backup uses it, so a release would show as
+  failed for hours. Named health checks instead.
+- *A new k3s serves the Gateway kinds 47 s after it starts.* Found when the
+  CI job was rehearsed on this PC: `kubectl apply` failed for the Gateway
+  and its route, "no matches for kind". Flux would just retry a minute
+  later; kubectl does not. CI and `release.ps1` now wait for the two kinds
+  (`kubectl wait --for=create`, kubectl 1.31 and later).
+- *GitHub's default `bash` has no `pipefail`.* `flux build | kubeconform`
+  would pass on a failed build, since kubeconform finds nothing wrong with
+  empty input. Naming `shell: bash` adds it.
+- *Flux took over the hand-made Helm release* as revision 4, an upgrade,
+  not a second installation.
+- *`kubectl apply` over Flux's objects warns, once per object.* Flux applies
+  server-side, where the API server records who owns each field; client-side
+  `apply` keeps its own note of the last file in an annotation, and adds it.
+- Times: a new cluster to a released shop through `install.ps1` 319 s,
+  mostly image downloads; a new version applied 31 s after `latest` moved
+  (a 2-minute poll, so up to about 2 minutes); `release.ps1` 20 s with
+  Flux suspended; `flux resume` back to master 12 s.
 
 **Break it**
 - `kubectl edit` something by hand and wait.
@@ -878,6 +965,21 @@ control loop applied to the whole system.
 
 **Done when** a merge reaches the cluster with nobody connecting to it, and
 a rollback is one step you have rehearsed.
+- ✅ *(2026-12-23, rehearsal)* The whole path, with a throwaway registry on
+  the cluster's network standing in for GHCR and a script for CI's two
+  `master` jobs: a cluster built from nothing by `install.ps1` ran the
+  published version, 13 Playwright tests passed against it, and a second
+  version reached it 31 s after `latest` moved, with nothing run against
+  the cluster.
+- ✅ *(2026-12-23)* Rollback rehearsed: `tag: latest` → the previous
+  version in `source.yaml`, one `kubectl apply -k deploy/k8s/flux`. The old
+  version applied after 4 s and served after 8 s. Back to `latest` the same
+  way, 7 s.
+- ⏳ *Yours:* the real leg. Make `mountain-breath-api` and `-web` public on
+  GHCR, merge `dev` into `master`, then make `mountain-breath-manifests`
+  public once the first publish has created it. The lab then switches to
+  GHCR's images by itself. The pull request also runs `k8s-e2e` for real.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K10 — Does production move? A decision
 
@@ -931,7 +1033,7 @@ stays as a lab and a CI check. Write the decision row and close the plan.
 - **Versions** are pinned when a phase uses them. On 2026-12-17: k3s stable
   v1.37.3, k3d v5.9.0, Gateway API v1.7.0, Flux v2.10.2, Helm v4.3.3. Docker
   Desktop's `kubectl` is v1.36.1, within the one minor version of difference
-  that is supported.
+  that is supported. K9 added SOPS 3.13.3, age 1.4.0 and kubeconform 0.8.0.
 
 ## 6. Shelf — after K10, only out of curiosity
 

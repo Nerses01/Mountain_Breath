@@ -366,7 +366,43 @@ happens, the question gets a session:
       built** 2026-12-22 (decisions #125, #126): network policies, the
       `restricted` standard with no exemptions, and the shop served
       through a Gateway; `migrate`, `cleanup` and the backup wait for a
-      new Pod's policy. Left: its Break-it answers. Next: K9.
+      new Pod's policy. Left: its Break-it answers. **K9 built** 2026-12-23
+      (decisions #127, #128): CI checks every manifest, runs the purchase
+      journey in a k3d cluster on pull requests and publishes the manifests
+      to GHCR; Flux in the lab follows them; the Secrets are encrypted in
+      Git with SOPS. Rehearsed end to end against a stand-in registry.
+      Left: the real leg (the next three items) and its Break-it answers.
+      Next: K10.
+- [ ] **Make the GHCR packages public** (K9, decision #127):
+      `mountain-breath-api` and `mountain-breath-web` now (GitHub → the
+      package → Package settings → Change visibility), and
+      `mountain-breath-manifests` after the first `master` run of
+      `manifests-publish` has created it. Until then the lab's Flux source
+      answers DENIED and the lab keeps the version it has. Production is not
+      affected: it logs in either way (#121).
+- [ ] **Merge K9 into `master` and watch it arrive**: the pull request runs
+      `k8s-e2e` for the first time on GitHub; after the merge,
+      `flux --context k3d-mountain-breath get all -A` should show
+      `latest@sha256:…` of that commit, and the api Pods run
+      `ghcr.io/nerses01/mountain-breath-api:<sha>`, with nothing run
+      against the cluster.
+- [ ] **Keep a copy of the age private key** off this PC
+      (`%APPDATA%\sops\age\keys.txt`, a password manager is right for it).
+      The cluster's copy dies with the cluster. Without either, nothing
+      encrypted in Git can be read again, and every Secret must be made anew
+      with a new key (`sops updatekeys` needs the old one).
+- [ ] Flux's failures reach Telegram (K9): with pull-based deploys a
+      broken release is silent unless someone looks. The
+      notification-controller has a Telegram provider; or a Prometheus rule
+      on Flux's metrics.
+- [ ] Flux manages its own two objects (`deploy/k8s/flux` inside the
+      artifact, one root Kustomization by hand), so a change to the poll
+      interval or a pin also arrives by merge.
+- [ ] Sign the manifests artifact with cosign in CI; Flux verifies it
+      (`spec.verify`) before applying anything.
+- [ ] `.github/workflows/ci.yml`: actionlint's four notes, all in older
+      steps (the Lighthouse job's and the deploy job's wait loops:
+      `a && b || c`, an unused loop variable).
 - [ ] **After the next `master` deploy, check the web container** (K8):
       it now runs nginx as uid 101, still on port 80, and adds five
       security headers. Port 80 works because Docker 20.10 and later let a
@@ -377,6 +413,9 @@ happens, the question gets a session:
 - [ ] `release.ps1` on a brand-new cluster: a slow Postgres download (3 min
       12 s in K8) can outlast its 300 s wait, and it then writes back the
       *previous* cluster's tag, which names an image the new one lacks.
+      (K9: the other brand-new-cluster failure, applying before k3s serves
+      the Gateway kinds, is handled: it waits for them. And a new cluster
+      now normally starts with `flux/install.ps1`, which retries by itself.)
 - [ ] Read-only root filesystems in the cluster (K3's note): `restricted`
       does not require it. nginx would need writable `emptyDir`s for
       `/etc/nginx/conf.d`, `/var/cache/nginx` and `/tmp`.

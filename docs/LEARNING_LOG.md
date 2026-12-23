@@ -17,6 +17,63 @@ Template for an entry:
 
 ---
 
+## 2026-12-23 — K9: the cluster deploys itself (decisions #127, #128)
+
+**Worked on:** three CI jobs: `manifests` validates on every push what Flux
+would apply; `k8s-e2e` runs the 13 Playwright tests in a k3d cluster on
+pull requests; `manifests-publish` pushes each green `master` commit's
+manifests to GHCR as an OCI artifact. Flux in the lab follows that
+artifact, and `install.ps1` turns a new cluster into a Flux-run one. The
+Secrets are encrypted in Git with SOPS and a post-quantum age key.
+kube-state-metrics became a HelmRelease. Rehearsed with a throwaway
+registry instead of GHCR: from nothing to a released shop in 319 s, a new
+version applied 31 s after it was published with nothing run against the
+cluster, and a rollback that served after 8 s. Rehearsing the CI job found
+a real race: a new k3s serves the Gateway kinds about 47 s after it starts.
+
+**Learned:**
+- *Push vs pull is about who holds the credentials.* A push deploy needs a
+  way into the target (the SSH job's VPN, key and timeouts). In a pull
+  deploy the target holds a read-only view of a registry and asks. The
+  cluster then needs no inbound door at all, as with the Cloudflare tunnel.
+- *GitOps is a control loop over files.* `kubectl apply` happens once;
+  Flux's Kustomization re-applies every 5 minutes and undoes what differs.
+  It is a Deployment's loop one level up: there the desired state is a
+  replica count, here it is a folder.
+- *An OCI artifact is just a tarball with an address,* the same format as an
+  image. Publishing the manifests beside the images, under the same SHA,
+  makes "which code runs with which config" a single fact. Pinning
+  rollback to a tag is then one edit.
+- *`prune` is `rm` for everything the new version drops.* It is right for
+  a forgotten Deployment and catastrophic for a volume. So: annotations on
+  what must survive, and `deletionPolicy: Orphan`, because by default
+  deleting the Kustomization deletes everything it ever applied.
+- *Server-side vs client-side apply.* Flux applies server-side: the API
+  server records which manager owns each field. `kubectl apply` keeps a
+  note of the last file in an annotation and compares against that. Mixing
+  them works, with a warning the first time.
+- *SOPS encrypts values, not files.* The keys, names and labels stay
+  readable, so a review still sees which Secret changed. The data key is
+  wrapped once per recipient: here one age key, held by this PC and by the
+  cluster.
+- *A post-quantum key is a bet about the future reader:* these files stay
+  in a public history forever, and harvest-now-decrypt-later is the threat
+  ML-KEM answers. A default worth keeping, after testing that every tool in
+  the chain reads it.
+- *Pipes hide failures unless told otherwise.* A shell pipe's status is its
+  last command's. kubeconform validates empty input happily, so a failed
+  `flux build` would have passed. GitHub adds `pipefail` only when the job
+  names `shell: bash`. It is the shell's version of an ignored return
+  value.
+
+**Questions / to revisit:**
+- How would I notice a failed reconciliation without looking? (BACKLOG:
+  Flux to Telegram.)
+- Who manages the manager? Flux's two objects are applied by hand; one root
+  object could hand even those to the artifact.
+
+---
+
 ## 2026-12-22 — K8: lock it down, and a modern front door (decisions #125, #126)
 
 **Worked on:** NetworkPolicies that deny everything and allow each real
