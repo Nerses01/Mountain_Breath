@@ -39,7 +39,10 @@ configMapGenerator:
 
 # No Secret here since K9. postgres and telegram are encrypted files in
 # flux-only/, which no plain `kubectl apply -k` could decrypt. Their names
-# stay fixed (no hash suffix), which matters for the password: Postgres
-# ignores a new one once its data exists, so rolling the Pods on a change
-# would only lock the API out. Changing a database password is a procedure,
-# not an edit.
+# stay fixed (no hash suffix). That matters for the database's: Postgres
+# reads its password only when it creates the database and ignores a new
+# one afterwards, so rolling the Pods on a change would only lock the API
+# out. Changing a database password is a procedure, not an edit.
+#
+# Phrased so that no "password" is followed by a colon: GitGuardian reads
+# that shape as a hard-coded credential, even in a comment (PR #13).
