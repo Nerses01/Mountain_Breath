@@ -80,13 +80,21 @@ func command(args []string) int {
 }
 
 // runMigrate brings the database up to this binary's schema and exits. It
-// does not wait for a database that is not there yet: it fails, and whoever
-// started it (the kubelet, Compose's depends_on) decides when to try again.
+// waits for the database dbWait at most (dbwait.go): long enough for a new
+// Pod's network policy to arrive, not for a database that is down. That
+// stays a failure, and whoever started it (the kubelet, Compose's
+// depends_on) decides when to try again.
 func runMigrate(logger *slog.Logger) error {
 	_ = godotenv.Load() // dev convenience, as in run
 
 	cfg, err := config.Load()
 	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
+	defer stop()
+	if err := waitForDatabase(ctx, logger, cfg.DatabaseURL, dbWait); err != nil {
 		return err
 	}
 	return store.Migrate(logger, cfg.DatabaseURL, migrations.FS)
@@ -119,6 +127,11 @@ func runCleanup(logger *slog.Logger) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
+
+	// A new Pod, possibly a moment ahead of its network policy (dbwait.go).
+	if err := waitForDatabase(ctx, logger, cfg.DatabaseURL, dbWait); err != nil {
+		return err
+	}
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
