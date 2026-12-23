@@ -63,6 +63,54 @@ jobs:
       - name: Typecheck + build
         run: npm run build
 
+  # K9: every Kubernetes manifest, checked against the API's own schemas
+  # without a cluster. A misspelled field or a wrong type fails here, in
+  # seconds, instead of in the cluster after a merge.
+  manifests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # Named, so GitHub adds -o pipefail. Its default bash has none, and
+        # `flux build | kubeconform` would pass on a failed build: kubeconform
+        # finds nothing wrong with empty input.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: fluxcd/flux2/action@v2.10.2
+        with:
+          version: 2.10.2 # the lab's Flux (deploy/k8s/flux/install.ps1)
+
+      # Pinned, and checked against the release's published checksum before
+      # it runs.
+      - name: Install kubeconform
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$RUNNER_TEMP" kubeconform
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # What Flux would apply, built by Flux's own code: the local overlay
+      # plus flux-only/. There is no key here, and none is needed: the
+      # encrypted values come out as **SOPS**. Kinds that are not built in
+      # (Gateway, HTTPRoute, HelmRelease...) are checked against schemas from
+      # the CRDs-catalog project.
+      - name: Validate
+        run: |
+          sh deploy/k8s/write-release.sh "$GITHUB_SHA" ghcr.io/nerses01/
+          validate() {
+            kubeconform -kubernetes-version 1.37.0 -strict -summary \
+              -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+              "$@"
+          }
+          flux build kustomization shop --dry-run \
+            --path deploy/k8s/overlays/local \
+            --kustomization-file deploy/k8s/flux/shop.yaml | validate -
+          kubectl kustomize deploy/k8s/flux | validate -
+          validate deploy/k8s/traefik-config.yaml
+
   e2e:
     # The most expensive job (browser install + full stack): runs on PRs and
     # master, but not on plain dev pushes — those get the fast unit/lint
@@ -146,6 +194,120 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playwright-results
+          path: frontend/test-results/
+          retention-days: 7
+
+  # K9: the same purchase journey, in a real cluster built from deploy/k8s.
+  # The e2e job above proves the code under `go run` and Vite; this proves
+  # the images, the manifests, the network policies and the front door,
+  # together, before a merge can hand them to Flux. Pull requests only:
+  # the most expensive job here.
+  k8s-e2e:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash # with pipefail; see the manifests job
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install k3d
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/k3d" \
+            https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
+          echo "06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0  $RUNNER_TEMP/k3d" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/k3d"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # The file the lab uses: one server and one agent, Traefik with the
+      # Gateway API, the shop at localhost:8088. k3d points kubectl at it.
+      - name: Create the cluster
+        run: k3d cluster create --config deploy/k8s/k3d.yaml
+
+      - name: Build the images and copy them into the cluster
+        run: |
+          docker build --quiet --tag mountain-breath-api:ci backend
+          docker build --quiet --tag mountain-breath-web:ci frontend
+          k3d image import mountain-breath-api:ci mountain-breath-web:ci --cluster mountain-breath
+          sh deploy/k8s/write-release.sh ci
+
+      # By hand, as release.ps1 does, but without the age key: CI never
+      # holds it. Throwaway values instead, for a database that lives ten
+      # minutes. The namespace first, because the Secrets go into it.
+      #
+      # Before anything, the Gateway API's kinds: k3s installs them itself,
+      # half a minute or more after the cluster starts, and until then an
+      # apply fails for the Gateway and its route ("no matches for kind").
+      # So wait until they exist, then until the API server serves them.
+      - name: Apply
+        run: |
+          for crd in gateways httproutes; do
+            kubectl wait --for=create "crd/$crd.gateway.networking.k8s.io" --timeout=180s
+            kubectl wait --for=condition=Established "crd/$crd.gateway.networking.k8s.io" --timeout=60s
+          done
+          kubectl apply -f deploy/k8s/base/namespace.yaml
+          kubectl -n mountain-breath create secret generic postgres \
+            --from-literal=POSTGRES_PASSWORD=ci-password
+          kubectl -n mountain-breath create secret generic telegram \
+            --from-literal=TELEGRAM_BOT_TOKEN=placeholder --from-literal=TELEGRAM_CHAT_ID=0
+          kubectl apply -k deploy/k8s/overlays/local
+
+      # Every image is pulled for the first time here, Postgres's and
+      # Grafana's the largest: minutes.
+      - name: Wait for the shop
+        run: |
+          for deployment in api web; do
+            kubectl -n mountain-breath rollout status "deployment/$deployment" --timeout=420s
+          done
+          kubectl -n mountain-breath wait job/seed --for=condition=Complete --timeout=300s
+          kubectl -n mountain-breath wait gateway/front-door --for=condition=Programmed --timeout=180s
+          curl -sSf --retry 10 --retry-delay 3 --retry-all-errors -o /dev/null http://localhost:8088/
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci
+
+      # Cached by Playwright version, as in the e2e job.
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./frontend/package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Playwright browser
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      # E2E_BASE_URL: drive the running site instead of starting dev servers
+      # (frontend/playwright.config.ts).
+      - name: Run e2e against the cluster
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: http://localhost:8088
+        run: npm run e2e
+
+      - name: What the cluster saw
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl -n mountain-breath get events --sort-by=.lastTimestamp | tail -40
+          kubectl -n mountain-breath logs deployment/api --all-containers --tail=80
+
+      - name: Upload traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-k8s
           path: frontend/test-results/
           retention-days: 7
 
@@ -262,6 +424,59 @@ jobs:
           tags: |
             ghcr.io/nerses01/mountain-breath-web:latest
             ghcr.io/nerses01/mountain-breath-web:${{ github.sha }}
+
+  # K9: this commit's manifests, as an OCI artifact on GHCR beside its
+  # images. The lab's Flux pulls it (deploy/k8s/flux/source.yaml). Nothing
+  # is committed back to the repository: the artifact is tagged with the
+  # commit's SHA, and "latest" moves to it.
+  manifests-publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [images, manifests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    # One at a time, oldest first: two merges in a row must not leave
+    # "latest" on the older one. A newer run waiting replaces an older one
+    # waiting, never one already running.
+    concurrency:
+      group: manifests-publish
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash # with pipefail; see the manifests job
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: fluxcd/flux2/action@v2.10.2
+        with:
+          version: 2.10.2
+
+      - uses: docker/login-action@v3 # flux reads the login Docker saves
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Only what the overlay reads, in the repository's layout: it refers
+      # to ../../../../backend/seed and ../../observability. The version
+      # component names the images the images job pushed for this commit.
+      - name: Stage the manifests
+        run: |
+          sh deploy/k8s/write-release.sh "$GITHUB_SHA" ghcr.io/nerses01/
+          stage="$RUNNER_TEMP/manifests"
+          mkdir -p "$stage/deploy" "$stage/backend"
+          cp -r deploy/k8s deploy/observability "$stage/deploy/"
+          cp -r backend/seed "$stage/backend/"
+
+      - name: Push the artifact
+        run: |
+          artifact=oci://ghcr.io/nerses01/mountain-breath-manifests
+          flux push artifact "$artifact:$GITHUB_SHA" \
+            --path="$RUNNER_TEMP/manifests" \
+            --source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --revision="$GITHUB_REF_NAME@sha1:$GITHUB_SHA"
+          flux tag artifact "$artifact:$GITHUB_SHA" --tag latest
 
   # CD: green master → images published → server updates itself.
   # Dormant until the repository variable DEPLOY_ENABLED is set to 'true'
