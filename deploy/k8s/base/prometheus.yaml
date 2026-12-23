@@ -55,6 +55,9 @@ kind: PersistentVolumeClaim
 metadata:
   name: prometheus
   namespace: mountain-breath
+  annotations:
+    # Never deleted by Flux (K9): see base/namespace.yaml.
+    kustomize.toolkit.fluxcd.io/prune: disabled
   labels:
     app.kubernetes.io/name: prometheus
     app.kubernetes.io/part-of: mountain-breath

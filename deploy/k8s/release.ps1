@@ -3,15 +3,26 @@
 #
 #   powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1
 #
+# Since K9, master reaches the cluster through Flux (deploy/k8s/flux), and
+# this script is for trying what is NOT on master yet. Flux must be paused
+# first, or it would put master back within 5 minutes:
+#
+#   flux --context k3d-mountain-breath suspend kustomization shop
+#   powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1
+#   flux --context k3d-mountain-breath resume kustomization shop    # back to master
+#
 # 1. Build both images, tagged with the commit they were built from.
 # 2. Copy them into every node of the cluster.
-# 3. Write that tag into overlays/local/release/ (git-ignored), and apply.
+# 3. Write that tag into overlays/local/release/ (git-ignored), and apply,
+#    with the Secrets decrypted on this PC (overlays/local/flux-only).
 # 4. Wait until every new Pod is ready, and check that the door is open (K8).
-# 5. Monitoring (K7): the Telegram Secret, kube-state-metrics with Helm.
+# 5. Wait for the monitoring (K7).
 #
 # If the new version never gets ready, the old one keeps serving, and the tag
-# file goes back to the old version too. Step 5 comes after, so a problem with
-# the monitoring never holds back or undoes a release of the shop.
+# file goes back to the old version too.
+#
+# kube-state-metrics is Flux's to install (flux-only/kube-state-metrics.yaml).
+# On a cluster without Flux, the shop and its monitoring run without it.
 #
 # Keep this file plain ASCII: Windows PowerShell 5.1 reads it in the system
 # code page.
@@ -24,6 +35,21 @@ Set-Location (Join-Path $PSScriptRoot '..\..')
 function Assert-Success($what) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
 }
+
+# Who owns the cluster? With Flux in charge, an apply from here would last
+# until its next pass. Through cmd, because PowerShell 5.1 turns a program's
+# stderr into errors, and a cluster without Flux answers with one.
+$suspended = cmd /c "kubectl --context $context -n flux-system get kustomizations.kustomize.toolkit.fluxcd.io shop -o jsonpath={.spec.suspend} 2>nul"
+if ($LASTEXITCODE -eq 0 -and $suspended -ne 'true') {
+    throw "Flux runs this cluster and would undo this release. First: flux --context $context suspend kustomization shop"
+}
+
+# The Secrets, decrypted here with the age key, as Flux does inside the
+# cluster (decision #128). Checked before building, which takes a minute.
+if (-not (Get-Command sops -ErrorAction SilentlyContinue)) {
+    throw 'sops not found: winget install SecretsOPerationS.SOPS, then open a new terminal'
+}
+$secrets = Get-ChildItem deploy\k8s\overlays\local\flux-only\*.sops.yaml
 
 $tag = git rev-parse --short=12 HEAD
 Assert-Success 'git rev-parse'
@@ -73,8 +99,25 @@ images:
     newTag: $tag
 "@ | Set-Content -Encoding ascii $file
 
+# On a cluster made a minute ago, k3s may still be installing the Gateway
+# API's kinds (K8), and an apply would fail for the Gateway and its route:
+# "no matches for kind". Wait until they exist and are served. Instant on
+# any older cluster.
+foreach ($crd in 'gateways', 'httproutes') {
+    kubectl --context $context wait --for=create "crd/$crd.gateway.networking.k8s.io" --timeout=180s | Out-Null
+    Assert-Success "Waiting for the kind $crd"
+    kubectl --context $context wait --for=condition=Established "crd/$crd.gateway.networking.k8s.io" --timeout=60s | Out-Null
+    Assert-Success "Waiting for the kind $crd"
+}
+
 kubectl --context $context apply -k deploy/k8s/overlays/local
 Assert-Success 'kubectl apply'
+# After the overlay, which makes the namespace on a new cluster; Pods that
+# need a Secret wait for it. Decrypted into the pipe, never into a file.
+foreach ($secret in $secrets) {
+    cmd /c "sops decrypt `"$($secret.FullName)`" | kubectl --context $context apply -f -"
+    Assert-Success "Applying $($secret.Name)"
+}
 
 $ready = $true
 foreach ($deployment in 'api', 'web') {
@@ -102,34 +145,10 @@ if ($LASTEXITCODE -ne 0) {
     Write-Warning "The Gateway is not open: kubectl --context $context -n mountain-breath describe gateway front-door"
 }
 
-# 5. Monitoring. Its images are pinned in the files, not tagged here.
-#
-# The Telegram Secret, from a git-ignored file. Without the file there is no
-# Secret, and Alertmanager waits for one while everything else runs (P8).
-$telegram = 'deploy\k8s\overlays\local\.env.telegram'
-$haveTelegram = Test-Path $telegram
-if ($haveTelegram) {
-    # `create --dry-run` only prints the Secret; `apply` creates it or brings
-    # it up to date. Through cmd, so the text passes between the two unchanged.
-    cmd /c "kubectl --context $context -n mountain-breath create secret generic telegram --from-env-file=$telegram --dry-run=client -o yaml | kubectl --context $context apply -f -"
-    Assert-Success 'Writing the telegram Secret'
-} else {
-    Write-Warning "No $telegram (copy .env.telegram.example next to it): Alertmanager waits for its Secret."
-}
-
-# kube-state-metrics, with Helm: the cluster's facts as metrics (restarts, Job
-# results). `upgrade --install` installs it the first time and afterwards makes
-# it match the values file; with nothing changed, nothing changes. The chart's
-# version is pinned, like every image here.
-if (-not (Get-Command helm -ErrorAction SilentlyContinue)) {
-    throw 'helm not found: winget install Helm.Helm, then open a new terminal'
-}
-$log = cmd /c "helm upgrade --install kube-state-metrics oci://ghcr.io/prometheus-community/charts/kube-state-metrics --version 9.2.0 --kube-context $context --namespace mountain-breath --values deploy/k8s/kube-state-metrics.values.yaml --wait --timeout 3m 2>&1"
-if ($LASTEXITCODE -ne 0) { $log | Write-Host; throw 'helm upgrade failed' }
-
-$watching = @('prometheus', 'grafana')
-if ($haveTelegram) { $watching += 'alertmanager' }
-foreach ($deployment in $watching) {
+# 5. Monitoring. Its images are pinned in the files, not tagged here. A
+# problem with it never holds back or undoes a release of the shop: only a
+# warning, once the shop runs.
+foreach ($deployment in 'prometheus', 'grafana', 'alertmanager') {
     kubectl --context $context -n mountain-breath rollout status "deployment/$deployment" --timeout=180s
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "$deployment is not ready: kubectl --context $context -n mountain-breath describe pods -l app.kubernetes.io/name=$deployment"

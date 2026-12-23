@@ -1,11 +1,14 @@
 # The local learning cluster (docs/PLAN_KUBERNETES.md, K1), as a file.
-# From nothing to a seeded shop in two or three minutes, half of it spent
-# downloading Postgres. The storefront is at http://localhost:8088. Once,
-# before the first run: copy overlays/local/.env.secret.example to
-# .env.secret beside it, and edit it.
+# From nothing to a seeded shop in a few minutes, most of it spent
+# downloading images. The storefront is at http://localhost:8088. Since K9
+# Flux runs it: it installs what master runs, and follows master.
 #
 #   k3d cluster create --config deploy/k8s/k3d.yaml
-#   powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1    # build, copy in, apply, wait
+#   powershell -ExecutionPolicy Bypass -File deploy/k8s/flux/install.ps1   # Flux, the key, the first release
+#
+# That needs the age private key in %APPDATA%\sops\age\keys.txt, which
+# decrypts the Secrets (.sops.yaml). To try a working tree instead of
+# master, pause Flux and use release.ps1 (its header says how).
 #
 #   k3d cluster stop mountain-breath          # frees ~700 MB; `start` resumes
 #   k3d cluster delete mountain-breath        # always allowed: rebuild from files

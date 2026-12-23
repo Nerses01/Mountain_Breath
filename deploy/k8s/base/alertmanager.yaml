@@ -1,14 +1,14 @@
 # Alertmanager (PLAN_KUBERNETES K7): takes the alerts Prometheus fires,
 # groups them, and sends them to Telegram (monitoring/alertmanager.yml).
 #
-# It needs the Secret "telegram", which no file in Git makes: release.ps1
-# makes it from overlays/local/.env.telegram (git-ignored), when that file
-# exists. Without the Secret, this Pod waits in ContainerCreating, and
-# `kubectl describe pod` says: secret "telegram" not found. Only this Pod:
-# the shop and the rest of the monitoring run on. Compose does the
-# opposite: a missing secret file becomes an empty directory, the container
-# starts, and nothing tells you the channel is dead until an alert is lost
-# (P8, the guard in docker-compose.prod.yml).
+# It needs the Secret "telegram", which the overlay brings, encrypted
+# (overlays/local/flux-only/telegram.sops.yaml, K9): Flux decrypts it in
+# the cluster, release.ps1 on this PC. Without the Secret, this Pod waits
+# in ContainerCreating, and `kubectl describe pod` says: secret "telegram"
+# not found. Only this Pod: the shop and the rest of the monitoring run on.
+# Compose does the opposite: a missing secret file becomes an empty
+# directory, the container starts, and nothing tells you the channel is
+# dead until an alert is lost (P8, the guard in docker-compose.prod.yml).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

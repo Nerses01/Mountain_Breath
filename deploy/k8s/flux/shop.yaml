@@ -1,0 +1,61 @@
+# What Flux does with the artifact (PLAN_KUBERNETES K9): build one overlay
+# from it and apply the result, then do it again every 5 minutes. That
+# repeat is the point. A `kubectl apply` happens once; this is a control
+# loop, like a Deployment's, one level up: the desired state is a folder in
+# Git, and whatever in the cluster differs from it is put back.
+#
+#   flux --context k3d-mountain-breath get kustomizations     # applied revision, Ready or why not
+#   flux --context k3d-mountain-breath suspend kustomization shop   # hands off: release.ps1 may apply
+#   flux --context k3d-mountain-breath resume kustomization shop    # back to master
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: shop
+  namespace: flux-system
+spec:
+  sourceRef:
+    kind: OCIRepository
+    name: mountain-breath
+  # The artifact holds the repository's layout, from its root: this
+  # overlay refers to ../../../../backend/seed and ../../observability.
+  path: ./deploy/k8s/overlays/local
+  # Added here only, not in the overlay's own kustomization.yaml: the
+  # encrypted Secrets and kube-state-metrics (overlays/local/flux-only).
+  components:
+    - flux-only
+  # SOPS-encrypted values are decrypted with the age key in this Secret
+  # (install.ps1 writes it), after Kustomize builds and before anything
+  # reaches the cluster. The decrypted text never exists outside the
+  # cluster.
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+  interval: 5m # how soon a hand-made change is undone
+  retryInterval: 1m # after a failure
+  timeout: 5m
+  # Delete what a new version no longer lists: without this, a removed
+  # Deployment would run on, forgotten. What must survive a rename or a
+  # removal says so itself (`kustomize.toolkit.fluxcd.io/prune: disabled`:
+  # the namespace and the volume claims, base/).
+  prune: true
+  # Deleting THIS object leaves the shop running. The default would mirror
+  # `prune` and delete everything it ever applied, the shop's data with it.
+  deletionPolicy: Orphan
+  # "Ready" means these became healthy, not just that the API server
+  # accepted the objects. Not `wait: true`, which waits for everything: on
+  # a new cluster the backups claim stays Pending until the first 03:30
+  # backup uses it, and the release would look failed for hours.
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: api
+      namespace: mountain-breath
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: web
+      namespace: mountain-breath
+    - apiVersion: apps/v1
+      kind: StatefulSet
+      name: postgres
+      namespace: mountain-breath

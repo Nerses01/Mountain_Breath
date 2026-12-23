@@ -1,0 +1,13 @@
+# Flux's own instructions for the lab cluster (PLAN_KUBERNETES K9): where
+# to look (source.yaml) and what to do with it (shop.yaml). Applied by hand,
+# by install.ps1, once per cluster, and again only when these two files
+# change. Everything else reaches the cluster through Flux.
+#
+# Flux does not manage these two objects itself: it would need write access
+# to Git, or these files in the artifact it reads, which is one more loop to
+# understand. Possible later (BACKLOG).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - source.yaml
+  - shop.yaml

@@ -58,7 +58,7 @@ scrape_configs:
       - source_labels: [__meta_kubernetes_pod_name]
         target_label: instance
 
-  # kube-state-metrics (Helm, deploy/k8s/kube-state-metrics.values.yaml): the
+  # kube-state-metrics (Helm, overlays/local/flux-only/kube-state-metrics.yaml): the
   # cluster's own facts, such as restarts and Job results. Port http has
   # those; port metrics is about kube-state-metrics itself.
   - job_name: kube-state-metrics

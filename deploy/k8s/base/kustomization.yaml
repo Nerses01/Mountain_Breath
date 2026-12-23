@@ -18,8 +18,8 @@ resources:
   - routes.yaml
   - cleanup.yaml
   - backup.yaml
-  # Monitoring (K7). kube-state-metrics is not here: Helm installs it
-  # (deploy/k8s/kube-state-metrics.values.yaml, release.ps1).
+  # Monitoring (K7). kube-state-metrics is not here: Flux installs it with
+  # Helm (overlays/local/flux-only/kube-state-metrics.yaml, K9).
   - prometheus.yaml
   - alertmanager.yaml
   - grafana.yaml

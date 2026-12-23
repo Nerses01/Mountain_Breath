@@ -1,0 +1,79 @@
+# kube-state-metrics (PLAN_KUBERNETES K7), installed by Flux since K9: the
+# one program in this cluster that is not written by hand. Until K9,
+# release.ps1 ran `helm upgrade --install` from this PC; now the same chart,
+# version and values arrive with every release, like everything else.
+#
+# What it is: a program that watches the Kubernetes API and turns what it
+# sees into metrics. "This container restarted 3 times", "the last backup
+# Job failed", "this Deployment wants 2 Pods and has 1". Prometheus cannot
+# know these from scraping the API Pods: a Pod that is restarting is not
+# answering, and a Job's failure is a fact about the cluster, not about any
+# process.
+#
+#   flux --context k3d-mountain-breath get helmreleases -n mountain-breath
+
+# Where the chart comes from: the chart's own registry, at a pinned version.
+# A chart is a folder of templated manifests, published as an OCI artifact
+# just as ours are (deploy/k8s/flux/source.yaml); the layer selector picks
+# the chart's archive out of it.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: kube-state-metrics
+  labels:
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  url: oci://ghcr.io/prometheus-community/charts/kube-state-metrics
+  ref:
+    tag: 9.2.0
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  interval: 12h # a pinned version does not move; this only notices it vanishing
+---
+# The release: what `helm upgrade --install` did, as an object. Flux's Helm
+# controller installs it, and upgrades it when the chart or the values
+# below change. Helm keeps its record of the release in this namespace,
+# under the same name the hand-run Helm used, so an existing installation
+# is taken over, not installed a second time.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kube-state-metrics
+  labels:
+    app.kubernetes.io/part-of: mountain-breath
+spec:
+  releaseName: kube-state-metrics
+  chartRef:
+    kind: OCIRepository
+    name: kube-state-metrics
+  interval: 30m
+  # The chart's blanks, filled in. Everything not set here keeps the
+  # chart's default: helm show values oci://ghcr.io/prometheus-community/charts/kube-state-metrics --version 9.2.0
+  values:
+    # Watch this namespace only, and so need permissions in this namespace
+    # only. The chart's default is every namespace and a ClusterRole, which
+    # can read the whole cluster.
+    namespaces: mountain-breath
+    rbac:
+      useClusterRole: false # a Role and RoleBinding in mountain-breath instead
+      customResourceState:
+        createClusterRoleRules: false # no custom resources here; no cluster-wide rule for them
+
+    # What to watch: only the kinds the alerts and the dashboard use. Each
+    # one costs a list-and-watch permission. The chart's default list
+    # includes `secrets`, and permission to list Secrets is permission to
+    # read them, the database password included. Metrics about Secrets are
+    # not worth that.
+    collectors:
+      - cronjobs # BackupFailed: when the last scheduled run started and succeeded
+      - deployments
+      - horizontalpodautoscalers
+      - jobs
+      - pods # PodRestarting: the restart counter of every container
+      - statefulsets
+
+    # What a scrape of a few dozen objects needs, measured in the lab.
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }

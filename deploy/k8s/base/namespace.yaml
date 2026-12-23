@@ -15,6 +15,11 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: mountain-breath
+  annotations:
+    # Flux (K9) deletes what a new version no longer lists. Never this: a
+    # renamed namespace must not take the shop and its data with it.
+    # Deleting it is a decision for a person, by hand.
+    kustomize.toolkit.fluxcd.io/prune: disabled
   labels:
     app.kubernetes.io/part-of: mountain-breath
     pod-security.kubernetes.io/enforce: restricted
