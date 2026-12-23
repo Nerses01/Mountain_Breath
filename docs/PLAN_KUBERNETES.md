@@ -718,17 +718,111 @@ successor to Ingress: one object for the door, separate objects for the
 routes.
 
 **Build**
-- [ ] Deny all traffic, then allow only the real arrows: web → api, api →
-      postgres, prometheus → api, and outbound mail and Google for the API.
-- [ ] Enforce the `restricted` standard on the namespace. Our nginx runs as
-      root on port 80 and will be refused, so it moves to an unprivileged
-      port.
-- [ ] Gateway and HTTPRoute through the Traefik that ships with k3s. Turn
-      it back on in `k3d.yaml` first (K1 switched it off). Its Gateway API
-      definitions are already in the cluster, because k3s 1.37 installs
-      v1.7.0 itself: do not install them a second time, or two owners will
-      fight over them.
-- [ ] Security headers in one place (BACKLOG §5).
+- [x] *(2026-12-22, decision #125)* Deny all traffic, then allow only the
+      real arrows ([base](../deploy/k8s/base/network-policies.yaml),
+      [local](../deploy/k8s/overlays/local/network-policies.yaml)). Each
+      arrow inside the namespace is allowed once, by the Pod that receives
+      it: web from Traefik; the API from web and Prometheus; Postgres from
+      the API, the backup and the cleanup; Prometheus from Grafana;
+      Alertmanager and kube-state-metrics from Prometheus; Grafana from
+      nobody. Going out, every Pod may use DNS and this namespace. Beyond
+      that: the API may reach public addresses on 443, 465 and 587 (Google,
+      a real mail server), Alertmanager public 443 (Telegram), and
+      Prometheus and kube-state-metrics the Kubernetes API on 6443. The local
+      overlay adds Mailpit from the API, and the seed Job's two arrows. k3s
+      enforces them with the kube-router built into it.
+- [x] *(2026-12-22)* `restricted` enforced on the namespace
+      ([namespace.yaml](../deploy/k8s/base/namespace.yaml)), pinned to
+      v1.37, with warnings at `latest` to show what a newer version would
+      refuse. Every workload now sets a non-root numeric user, no privilege
+      escalation, all capabilities dropped and the RuntimeDefault seccomp
+      profile. Four images ran as root and got a user: Postgres its own
+      (70), Mailpit `nobody`, the seed Job 70, and nginx 101
+      ([Dockerfile](../frontend/Dockerfile): pid file in /tmp, its cache and
+      `conf.d` handed to it, `USER 101`). **Departure from this plan:**
+      nginx stays on port 80. The web Pod sets the one safe sysctl for it,
+      `net.ipv4.ip_unprivileged_port_start=0`, which `restricted` allows,
+      and Docker already sets the same in every container (measured: 0 in
+      Docker and in a k3d Pod). So production's Compose files, Caddy and the
+      Cloudflare tunnel's target `web:80` stay as they are.
+- [x] *(2026-12-22)* Gateway and HTTPRoute through the Traefik that ships
+      with k3s. [k3d.yaml](../deploy/k8s/k3d.yaml) no longer switches it off,
+      and copies [traefik-config.yaml](../deploy/k8s/traefik-config.yaml)
+      into the server's manifests folder before k3s starts: it turns on
+      Traefik's Gateway provider, off by default in the chart, and leaves
+      out the chart's own Gateway. The door
+      ([gateway.yaml](../deploy/k8s/overlays/local/gateway.yaml)) is the
+      overlay's; the route ([routes.yaml](../deploy/k8s/base/routes.yaml))
+      is the base's and sends everything to nginx. The NodePort is gone:
+      8088 now reaches node port 80, where k3s's ServiceLB hands it to
+      Traefik. The Gateway API definitions came with k3s; nothing was
+      installed twice.
+- [x] *(2026-12-22)* Security headers in one place: nginx, which every
+      request passes in Compose and in the cluster alike
+      ([nginx.conf.template](../frontend/nginx.conf.template)). `nosniff`,
+      `frame-ancestors 'none'` with `X-Frame-Options: DENY`, `base-uri` and
+      `object-src`, a Referrer-Policy and a Permissions-Policy, on errors
+      too. `add_header_inherit merge` (nginx 1.29.3) keeps them on `/assets/`
+      and `/uploads/`, which have headers of their own. Without it those two
+      lose all five: tried. **Left to you** (BACKLOG §5): HSTS, a promise
+      browsers keep for its whole `max-age`, and a script and style CSP.
+- [x] *(2026-12-22, decision #126)* Found by the policies, and fixed: `api
+      migrate`, `api cleanup` and the backup script wait up to 15 s for
+      Postgres instead of failing at once ([dbwait.go](../backend/cmd/api/dbwait.go)).
+      See "Seen on the way".
+
+**Where it runs.** Traefik and its ServiceLB Pods live in `kube-system`,
+installed and upgraded by k3s, not by us. Its Gateway is ours, in
+`mountain-breath`. The cluster has to be created again for K8: the port
+mapping and Traefik are fixed at creation, and the seed Job's Pod template
+changed, which a Job never allows.
+
+**Seen on the way** (2026-12-22)
+- *A new Pod is refused for its first moment.* The first backup and cleanup
+  under the policies failed with "connection refused" from Postgres, though
+  their labels were right and the seed had got in. kube-router adds a new
+  Pod's address to the allowed list a moment *after* the Pod starts:
+  measured, one refused try, then through about half a second later.
+  Programs that wait (the seed, nginx) never noticed. Programs that connect
+  first thing lost every time. In a Job, each retry is a new Pod with a new
+  address, which meets the same moment, so the CronJobs could never succeed.
+  The API's `migrate` restarted once in every new Pod, a 10 s back-off per
+  release. Kubernetes' NetworkPolicy documentation says exactly this:
+  connectivity may lag a Pod's start, so wait for what you need. Now each
+  log shows `database answered after=509ms refused_tries=1` and no restart.
+- *The front door answers K5's question.* Through the Gateway, nginx's peer
+  is always Traefik's Pod, whichever web Pod answers. 12 wrong passwords
+  split 6 and 6 between the two web Pods were refused from the 11th, as
+  they should be (K5 had counted two visitors). Every lab visitor is
+  Traefik's one address, but the lab has one visitor. For K10: a
+  `CF-Connecting-IP` header passes through Traefik unchanged and nginx
+  believes it, so production keeps its per-visitor count. In the lab,
+  anyone who reaches 8088 could set that header; only this PC can.
+- *The policy refuses, it does not drop.* A blocked connection fails in
+  0.01 s with "connection refused", not after a timeout: kube-router
+  rejects. Some other network plugins drop instead, which is why
+  `waitForDatabase` gives each try 2 s at most.
+- *Traefik listens on 8000, not 80.* A Gateway listener names the port
+  Traefik itself listens on inside its Pod, which its Service maps from 80.
+  With port 80 the Gateway would never be ready.
+- *`kubectl debug` adds a container to a running Pod*, sharing its network,
+  so the Pod's policies apply to it; `--profile=restricted` makes it obey
+  the Pod Security rules. That is how the API's arrows were tested, in an
+  image that has no shell.
+- *`apply` says "configured" about objects that did not change.* kubectl
+  compares with its own note of the last file. For lists the server fills
+  with defaults (`protocol: TCP` on a policy port, `weight: 1` on a route),
+  it sends the whole list again every time. `kubectl diff`, which asks the
+  server, is empty.
+- *On a brand-new cluster the first release can time out.* Two nodes
+  downloaded Postgres at once (3 min 12 s), and the API waited for it past
+  `release.ps1`'s 300 s. Run it again. The script then also writes back the
+  *previous* cluster's tag (BACKLOG).
+- *A YAML anchor stops at `---`.* Each document is parsed on its own, so the
+  API's and Alertmanager's internet block is written out twice.
+- k3d 5.9.0 on Windows refuses its own `k3s-manifests/` shortcut in `files:`
+  ("destination path is not correct"); the absolute path inside the node
+  works.
 
 **Break it**
 - Start a stray Pod and try to reach Postgres.
@@ -741,6 +835,25 @@ routes.
 **Done when** the stray Pod cannot reach the database, none of our workloads
 needs an exemption from `restricted`, and the shop is served through the
 Gateway.
+- ✅ *(2026-12-22)* The stray Pod of this morning, `kubectl run stray
+  --image=postgres:17-alpine`, is now refused before it starts: four
+  `restricted` violations, each named. Given a compliant security context,
+  it starts and gets nothing: Postgres "no response", the API's metrics,
+  Prometheus and nginx "connection refused"; only DNS answers. The same
+  from the `default` namespace.
+- ✅ *(2026-12-22)* No workload needs an exemption: a cluster built from
+  the files, with kube-state-metrics from Helm, had no `FailedCreate`.
+  From inside an API Pod: Postgres, Mailpit, Google on 443 and Gmail on 587
+  open; Prometheus, Grafana, the Kubernetes API and plain HTTP refused.
+  Prometheus still discovers and scrapes all three targets, Alertmanager
+  reached Telegram (404, the placeholder token), and the backup drill
+  passed.
+- ✅ *(2026-12-22)* Served through the Gateway (`Programmed`, route
+  `Accepted` and `ResolvedRefs`), the web Service plain ClusterIP. All 13
+  Playwright tests pass against it, their order mails arrive in Mailpit,
+  and two releases under `load/deploy-gap.js` lost 0 of 7,500 and 0 of
+  10,001 requests (slowest 0.03 s): K4 holds through the new door.
+- ⏳ *Yours:* the Break-it answers.
 
 ### K9 — The cluster deploys itself
 

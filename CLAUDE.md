@@ -74,7 +74,7 @@ k3d cluster create --config deploy/k8s/k3d.yaml
 powershell -ExecutionPolicy Bypass -File deploy/k8s/release.ps1        # every release: build, tag with the commit, import, apply, wait
 kubectl --context k3d-mountain-breath apply -k deploy/k8s/overlays/local   # manifests only, same version
 kubectl --context k3d-mountain-breath -n mountain-breath rollout undo deployment/api   # back to the version before
-kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 8025   # the cluster's mailbox, http://localhost:8025
+kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/mailpit 18025:8025   # the cluster's mailbox, http://localhost:18025 (8025 is the dev stack's)
 kubectl --context k3d-mountain-breath -n mountain-breath port-forward service/grafana 13000:3000   # dashboards; Prometheus 19090:9090, Alertmanager 19093:9093
 # Lab ports stay in the 1xxxx range: 3001 and 9091 on this PC are SSH tunnels to production's Grafana and Prometheus.
 kubectl --context k3d-mountain-breath -n mountain-breath create job backup-now --from=cronjob/backup   # backup + restore drill now, not at 03:30

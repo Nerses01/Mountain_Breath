@@ -266,12 +266,17 @@ reason wrong before it gets built.
       pages when it stops arriving.
 - [ ] **Registration has no limit at all**: each call costs the shop a
       bcrypt hash and a user row. `allowAttempt` (#112) fits as it is.
-- [ ] **Auth hardening batch**: security headers — decide the home now
-      that the edge is Cloudflare (edge rules vs nginx). **HSTS** belongs
-      to this item, not to a dashboard toggle in passing: it would save
-      the extra hop plain http costs since 09-04, but `max-age` is a
-      promise that is painful to retract. *(Its other half, cleanup jobs
-      for expired `sessions` rows and spent reset tokens, was built in
+- [ ] **Auth hardening batch**: security headers. *Home decided and the
+      safe ones built in K8 (2026-12-22, decision #125):* nginx sends
+      `nosniff`, `frame-ancestors 'none'` with `X-Frame-Options`,
+      `base-uri`/`object-src`, a Referrer-Policy and a Permissions-Policy
+      on every answer, in Compose and the cluster alike. **Left, your
+      decision:** **HSTS** belongs to this item, not to a dashboard toggle
+      in passing: it would save the extra hop plain http costs since
+      09-04, but `max-age` is a promise that is painful to retract. And a
+      `Content-Security-Policy` for scripts and styles, which first needs
+      the list of every source the pages load. *(Its other half, cleanup
+      jobs for expired `sessions` rows and spent reset tokens, was built in
       K6 on 2026-12-22 (decision #123): `api cleanup`, daily. Live once
       the next `master` deploy is out and `mb-cleanup.timer` is
       installed on the laptop, DEPLOYMENT.md step 7.)*
@@ -357,7 +362,24 @@ happens, the question gets a session:
       `mb-cleanup.timer` on the laptop. **K7 built** 2026-12-22 (decision
       #124): monitoring in the cluster that finds its Pods, kube-state-metrics
       with Helm, and an `APIDown` that also sees an API that does not exist;
-      all eight alerts fired on purpose. Left: its Break-it answers. Next: K8.
+      all eight alerts fired on purpose. Left: its Break-it answers. **K8
+      built** 2026-12-22 (decisions #125, #126): network policies, the
+      `restricted` standard with no exemptions, and the shop served
+      through a Gateway; `migrate`, `cleanup` and the backup wait for a
+      new Pod's policy. Left: its Break-it answers. Next: K9.
+- [ ] **After the next `master` deploy, check the web container** (K8):
+      it now runs nginx as uid 101, still on port 80, and adds five
+      security headers. Port 80 works because Docker 20.10 and later let a
+      container's users bind low ports. `curl -sI` on the live site should
+      show `X-Content-Type-Options: nosniff`. If web keeps restarting with
+      `bind() to 0.0.0.0:80 failed (13: Permission denied)`, the laptop's
+      Docker is older: roll web back (DEPLOYMENT.md step 9).
+- [ ] `release.ps1` on a brand-new cluster: a slow Postgres download (3 min
+      12 s in K8) can outlast its 300 s wait, and it then writes back the
+      *previous* cluster's tag, which names an image the new one lacks.
+- [ ] Read-only root filesystems in the cluster (K3's note): `restricted`
+      does not require it. nginx would need writable `emptyDir`s for
+      `/etc/nginx/conf.d`, `/var/cache/nginx` and `/tmp`.
 - [ ] **Memory limits in the production Compose file** (P9 there): one leak
       can still take down Postgres on the laptop. K4 measured the numbers
       for api, web and postgres; the observability services still need

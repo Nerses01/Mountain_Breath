@@ -17,6 +17,61 @@ Template for an entry:
 
 ---
 
+## 2026-12-22 — K8: lock it down, and a modern front door (decisions #125, #126)
+
+**Worked on:** NetworkPolicies that deny everything and allow each real
+arrow once; the `restricted` Pod Security Standard on the namespace, which
+meant giving four root images a user (nginx 101, still on port 80); the
+shop served through a Gateway and an HTTPRoute by the Traefik that k3s
+ships; five security headers in nginx. Measured first: a stray Pod reached
+Postgres and read two `/metrics` pages. After: refused before it starts,
+and with a compliant security context it gets nothing but DNS. The policies
+found a bug: a new Pod is refused for its first half second, so the
+nightly Jobs failed every time. `migrate`, `cleanup` and the backup now
+wait up to 15 s.
+
+**Learned:**
+- *A NetworkPolicy is an allow-list that starts empty only once
+  something selects the Pod.* With no policy everything is allowed; the
+  first policy that selects a Pod for a direction refuses everything else
+  in that direction. Policies only add, never subtract. And the API server
+  only stores them: a controller in the network, here kube-router, does
+  the refusing. A cluster without one accepts the objects and enforces
+  nothing.
+- *Allow at the receiver.* Each destination lists its senders, so "who can
+  reach Postgres" is one object to read. Egress rules then only decide what
+  may leave the namespace.
+- *Enforcement is asynchronous.* The Pod starts, and its address joins the
+  allow lists a moment later. Kubernetes' documentation says so: wait for
+  what you need. A Job that fails at once and retries in a new Pod meets
+  the same moment every time, like a retry loop that re-creates the
+  condition it retries.
+- *Pod Security is a check at the door, not a sandbox.* Admission reads the
+  Pod's spec and refuses it with every violation named. The settings
+  themselves (`no_new_privs`, no capabilities, seccomp, a numeric non-root
+  user) are kernel features: what a C++ program would get from `setuid`,
+  `prctl` and a seccomp filter, written as data.
+- *"Not root" must be a number.* The kubelet checks `runAsNonRoot` against
+  a uid. An image that says `USER nginx` cannot be checked, so the
+  Dockerfile says `USER 101`.
+- *Gateway API splits the door from the routes.* The Gateway is the
+  environment's: port, hostnames, later a certificate. The HTTPRoute is the
+  application's: this path to that Service. Ingress kept both in one
+  object, which is why one team could not own one half.
+- *nginx's `add_header` replaces, it does not merge.* A location with one
+  header of its own silently drops every header from the server block.
+  `add_header_inherit merge` (1.29.3) fixes it; without it `/assets/` lost
+  all five, tried.
+
+**Questions / to revisit:**
+- HSTS and a script/style CSP for the live site: your decision (BACKLOG
+  §5).
+- K10: through Traefik, Cloudflare's `CF-Connecting-IP` still reaches
+  nginx unchanged, so the per-visitor count survives a move. Worth
+  testing with a real tunnel.
+
+---
+
 ## 2026-12-22 — K7: monitoring that understands Pods (decision #124)
 
 **Worked on:** Prometheus, Alertmanager and Grafana in the cluster, from the
